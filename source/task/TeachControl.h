@@ -36,6 +36,8 @@
 
 /* 切换模式时清除本地目标，下次 Update 重新读取队列并检查时间。 */
 void TeachControl_Reset(void);
+/* 由同一个 MotorControl_Task 在 Update 后读取，不跨任务读取私有状态。 */
+TargetCheckStatus_t TeachControl_GetStatus(uint8_t *rejected_motor);
 void TeachControl_Update(const MotorFeedback_t *feedback,
                          MotorCommand_t commands[TOTAL_MOTOR_COUNT]);
 

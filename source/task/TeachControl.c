@@ -12,6 +12,8 @@ _Static_assert(TEACH_TARGET_COUNT == CONTROLLED_MOTOR_COUNT,
 
 static TeachTarget_t target;
 static uint8_t have_target;
+static TargetCheckStatus_t control_status = TARGET_STATUS_WAIT;
+static uint8_t rejected_motor = UINT8_MAX;
 
 static inline float DegToRad(float deg)
 {
@@ -32,6 +34,11 @@ static int IsNormalJointAngleValid(int motor_index, float target_deg)
 static void FollowMotorAngle(MotorCommand_t *command, int motor_index, float target_deg)
 {
     if (!IsNormalJointAngleValid(motor_index, target_deg)) {
+        if (rejected_motor == UINT8_MAX) {
+            rejected_motor = (uint8_t)(motor_index < LEFT_CONTROLLED_MOTOR_COUNT ?
+                                      motor_index : motor_index + 1);
+        }
+        control_status = TARGET_STATUS_LIMIT;
         return;
     }
     Motor_TargetAngles[motor_index] = target_deg;
@@ -97,6 +104,16 @@ void TeachControl_Reset(void)
 {
     target = (TeachTarget_t){0};
     have_target = 0;
+    control_status = TARGET_STATUS_WAIT;
+    rejected_motor = UINT8_MAX;
+}
+
+TargetCheckStatus_t TeachControl_GetStatus(uint8_t *motor_index)
+{
+    if (motor_index != NULL) {
+        *motor_index = rejected_motor;
+    }
+    return control_status;
 }
 
 /* 仅生成本周期目标，不等待、不延时、不直接调用电机发送接口。 */
@@ -106,17 +123,22 @@ void TeachControl_Update(const MotorFeedback_t *feedback,
     if (osMessageQueueGet(TeachTargetQueueHandle, &target, NULL, 0) == osOK) {
         have_target = 1;
     }
+    rejected_motor = UINT8_MAX;
+    control_status = have_target ? TARGET_STATUS_EXPIRED : TARGET_STATUS_WAIT;
     if (!have_target || HAL_GetTick() - target.receive_time_ms > ZIGBEE_TARGET_TIMEOUT_MS) {
         StopClawTorque(commands);
         return;
     }
     for (int i = 0; i < TEACH_TARGET_COUNT; i++) {
         if (!isfinite(target.input_deg[i])) {
+            control_status = TARGET_STATUS_INVALID;
+            rejected_motor = (uint8_t)(i < LEFT_CONTROLLED_MOTOR_COUNT ? i : i + 1);
             StopClawTorque(commands);
             return;
         }
     }
 
+    control_status = TARGET_STATUS_ACTIVE;
     /* 七路输入映射至九电机数组，跳过左侧拧螺丝电机。 */
     for (int i = 0; i < LEFT_CONTROLLED_MOTOR_COUNT; i++) {
         if (i == LEFT_CLAW_ARRAY_INDEX) {

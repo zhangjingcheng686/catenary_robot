@@ -18,14 +18,22 @@
 | --- | --- | --- |
 | BSP | [CAN](../source/bsp/can/can_api.md) | 接收注册、发送接口与滤波 |
 | BSP | [UART](../source/bsp/uart/uart_api.md) | 接收缓冲区、钩子和异步发送 |
+| BSP | [LCD 板级接口](../source/bsp/lcd/lcd_bsp.md) | SPI1、引脚与背光复位控制 |
 | BSP | [DWT](../source/bsp/dwt/dwt_bsp.md) | 时间测量与延时 |
 | BSP | [BMI088](../source/bsp/BMI088/bmi088_driver.md) | 保留的传感器驱动 |
 | BSP | [RTT 日志](../source/bsp/rtt/rtt.md) | 初始化、日志等级、浮点输出及缓冲区行为 |
 | 模块 | [SBUS](../source/module/Dbus/sbus.md) | 遥控器通道与在线状态 |
 | 模块 | [Zigbee](../source/module/Zigbee/zigbee.md) | 示教器七路目标接收 |
+| 模块 | [LCD](../source/module/LCD/lcd.md) | 屏幕初始化、MODE/RC/HOST 与九电机状态显示 |
 | 模块 | [电机模块总览](../source/module/motor/motor.md) | 公共反馈结构、驱动组织与接入位置 |
 | 模块 | [达妙电机](../source/module/motor/motor_DM/damiao_motor.md) | 初始化、控制帧编码与反馈解码 |
 | 模块 | [IMU](../source/module/IMU/imu.md) | 保留的温控、校准与姿态算法 |
+
+## 机械模型
+
+| 文档 | 内容 |
+| --- | --- |
+| [LCD 外壳设计与装配](../mechanical/lcd_enclosure/enclosure_notes.md) | 独立外壳、封闭按键罩、侧面出线、STEP/STL 文件及试装说明 |
 
 ## 文档约定
 

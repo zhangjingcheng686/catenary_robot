@@ -15,6 +15,8 @@
 
 /* 切换模式时重新开始运动监测，保留已经锁定的停止状态。 */
 void ScrewControl_ResetMonitoring(void);
+/* 由同一个 MotorControl_Task 在 Update 后读取。 */
+ScrewControlStatus_t ScrewControl_GetStatus(uint8_t side);
 
 /* 由 MotorControl_Task 每周期调用，更新两个拧螺丝电机的 MIT 力矩目标。 */
 void ScrewControl_Update(const MotorFeedback_t *feedback,

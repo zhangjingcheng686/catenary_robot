@@ -132,6 +132,18 @@ const osThreadAttr_t HostComm_attributes = {
   .stack_size = sizeof(HostCommBuffer),
   .priority = (osPriority_t) osPriorityLow,
 };
+/* Definitions for LCDDisplay */
+osThreadId_t LCDDisplayHandle;
+uint32_t LCDDisplayBuffer[ 1024 ];
+osStaticThreadDef_t LCDDisplayControlBlock;
+const osThreadAttr_t LCDDisplay_attributes = {
+  .name = "LCDDisplay",
+  .cb_mem = &LCDDisplayControlBlock,
+  .cb_size = sizeof(LCDDisplayControlBlock),
+  .stack_mem = &LCDDisplayBuffer[0],
+  .stack_size = sizeof(LCDDisplayBuffer),
+  .priority = (osPriority_t) osPriorityLow,
+};
 /* Definitions for TeachTargetQueue */
 osMessageQueueId_t TeachTargetQueueHandle;
 const osMessageQueueAttr_t TeachTargetQueue_attributes = {
@@ -170,6 +182,7 @@ void RobotManager_Task(void *argument);
 void TeachReceive_Task(void *argument);
 void MotorFeedback_Task(void *argument);
 void HostComm_Task(void *argument);
+void LCDDisplay_Task(void *argument);
 
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 
@@ -237,6 +250,9 @@ void MX_FREERTOS_Init(void) {
 
   /* creation of HostComm */
   HostCommHandle = osThreadNew(HostComm_Task, NULL, &HostComm_attributes);
+
+  /* creation of LCDDisplay */
+  LCDDisplayHandle = osThreadNew(LCDDisplay_Task, NULL, &LCDDisplay_attributes);
 
   /* USER CODE BEGIN RTOS_THREADS */
   /* add threads, ... */
@@ -379,6 +395,23 @@ __weak void HostComm_Task(void *argument)
     osDelay(1);
   }
   /* USER CODE END HostComm_Task */
+}
+
+/* USER CODE BEGIN Header_LCDDisplay_Task */
+/**
+* @brief Function implementing the LCDDisplay thread.
+* @param argument: Not used
+* @retval None
+*/
+/* USER CODE END Header_LCDDisplay_Task */
+__weak void LCDDisplay_Task(void *argument)
+{
+  /* USER CODE BEGIN LCDDisplay_Task */
+  UNUSED(argument);
+  for (;;) {
+    osDelay(1000);
+  }
+  /* USER CODE END LCDDisplay_Task */
 }
 
 /* Private application code --------------------------------------------------*/

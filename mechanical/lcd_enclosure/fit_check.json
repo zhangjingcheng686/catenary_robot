@@ -1,0 +1,124 @@
+{
+  "source_step": "C:\\Users\\zhangjingcheng\\Desktop\\DM_TFT-V1.1.step",
+  "source_sha256": "0131fd65f1508cd05085563521d98e0fbeb99b2410a986d98deb903cf570a8b1",
+  "units": "mm",
+  "parameters": {
+    "board_clearance": 0.5,
+    "outer_margin": 6.0,
+    "outer_corner_radius": 6.0,
+    "top_edge_radius": 1.5,
+    "roof_curve_start": 5.0,
+    "roof_curve_end_from_board_end": 8.1,
+    "bottom_wall": 2.0,
+    "bottom_component_clearance": 0.8,
+    "split_height": 2.0,
+    "glass_clearance": 0.5,
+    "window_clearance": 0.35,
+    "front_wall": 1.8,
+    "button_clearance": 1.2,
+    "button_roof_wall": 2.0,
+    "case_screw_clearance_diameter": 2.4,
+    "case_head_diameter": 4.4,
+    "case_head_depth": 1.6,
+    "nut_pocket_across_flats": 4.3,
+    "nut_pocket_depth": 2.4,
+    "pcb_support_radius": 2.3,
+    "pcb_pilot_diameter": 1.7,
+    "wire_exit_width": 18.0
+  },
+  "board": {
+    "xmin": 0.0,
+    "xmax": 48.479999542235966,
+    "ymin": -1.9984014443252818e-15,
+    "ymax": 30.197999954223633,
+    "zmin": 0.0,
+    "zmax": 1.57999938,
+    "length": 48.479999542235966,
+    "width": 30.197999954223636,
+    "height": 1.57999938
+  },
+  "glass": {
+    "xmin": -0.07596028919802582,
+    "xmax": 33.92404002084888,
+    "ymin": 0.09899908268122722,
+    "ymax": 30.098999473211183,
+    "zmin": 2.430010418764624,
+    "zmax": 3.180011730106898,
+    "length": 34.00000031004691,
+    "width": 30.000000390529955,
+    "height": 0.7500013113422739
+  },
+  "reference_envelope": {
+    "xmin": -0.07596028919802582,
+    "xmax": 48.63005412163843,
+    "ymin": -1.9984014443252818e-15,
+    "ymax": 30.197999954223633,
+    "zmin": -4.400051116820512,
+    "zmax": 10.780051613565,
+    "length": 48.70601441083646,
+    "width": 30.197999954223636,
+    "height": 15.180102730385512
+  },
+  "front": {
+    "xmin": -6.0,
+    "xmax": 54.479999542235966,
+    "ymin": -6.000000100000002,
+    "ymax": 36.19800005422364,
+    "zmin": 1.9999999,
+    "zmax": 13.980051713565,
+    "length": 60.479999542235966,
+    "width": 42.19800015422364,
+    "height": 11.980051813565
+  },
+  "back": {
+    "xmin": -6.0,
+    "xmax": 54.479999542235966,
+    "ymin": -6.0,
+    "ymax": 36.19799995422363,
+    "zmin": -7.200051116820512,
+    "zmax": 2.0,
+    "length": 60.479999542235966,
+    "width": 42.19799995422363,
+    "height": 9.20005111682051
+  },
+  "pcb_mounting_centers": [
+    [
+      46.29399960327097,
+      2.098999977111818
+    ],
+    [
+      46.29399960327097,
+      28.098999977111816
+    ]
+  ],
+  "case_screw_centers": [
+    [
+      -2.0,
+      -2.0
+    ],
+    [
+      -2.0,
+      32.19799995422363
+    ],
+    [
+      50.479999542235966,
+      -2.0
+    ],
+    [
+      50.479999542235966,
+      32.19799995422363
+    ]
+  ],
+  "wire_exit_height": 7.0000511168205115,
+  "front_rear_overlap_mm3": 0.0,
+  "reference_collisions": [],
+  "minimum_button_top_clearance": 1.1999999999999993,
+  "outer_roof": {
+    "type": "cubic_bezier",
+    "start_x": 5.0,
+    "end_x": 40.379999542235964,
+    "start_z": 5.580011686395493,
+    "end_z": 13.980051613565,
+    "horizontal_end_tangents": true
+  }
+}

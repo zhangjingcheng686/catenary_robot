@@ -14,6 +14,7 @@
 | SBUS 遥控器 | 选择工作模式，控制两个拧螺丝电机 | UART5 |
 | 示教器 | 提供五个普通关节、两个夹爪的七路输入 | Zigbee，经 USART1 接收 |
 | RDK X5 上位机 | 后续运行强化学习策略，交换控制指令与反馈 | 预留 USART10，通信业务待接入 |
+| 配套 LCD | 显示模式、遥控链路、上位机占位和九电机角度/力矩/状态 | SPI1、四个控制 GPIO |
 
 五个普通关节采用位置速度模式，两个夹爪与两个拧螺丝电机采用 MIT 力矩控制。遥控拧螺丝时输出正负 1.5 N·m，检测到持续堵转后撤去力矩，摇杆回中后允许再次启动。
 
@@ -41,7 +42,7 @@ BSP 和模块说明与源码放在同一目录，并按功能命名，例如 `ca
 
 ## 任务分工
 
-系统创建六个业务任务，另保留默认任务。示教、拧螺丝和 RL 的运动逻辑以周期函数运行在统一电机控制任务中。
+系统创建七个业务任务，另保留默认任务。示教、拧螺丝和 RL 的运动逻辑以周期函数运行在统一电机控制任务中。
 
 | 任务 | 优先级 | 职责 |
 | --- | --- | --- |
@@ -51,6 +52,7 @@ BSP 和模块说明与源码放在同一目录，并按功能命名，例如 `ca
 | `SbusReceive_Task` | Low | 接收解析 SBUS，更新遥控器全局状态 |
 | `TeachReceive_Task` | Low | 接收示教器输入，发布最新七路目标 |
 | `HostComm_Task` | Low | 预留上下位机通信入口，目前为空任务 |
+| `LCDDisplay_Task` | Low | 每 500 ms 读取反馈和控制快照，局部更新状态总览页 |
 | `defaultTask` | Low | 保留默认空循环 |
 
 `MotorControl_Task` 按模式调用 `TeachControl_Update()`、`ScrewControl_Update()` 或 `RLControl_Update()`。这些函数更新同一份九电机目标数组，随后由 `SendMotorCommands()` 统一发送。管理任务不挂起或恢复控制任务，模式切换在周期边界完成。
@@ -127,6 +129,8 @@ catenary_robot/
 设备接口说明见 [CAN](source/bsp/can/can_api.md)、[UART](source/bsp/uart/uart_api.md)、[SBUS](source/module/Dbus/sbus.md)、[Zigbee](source/module/Zigbee/zigbee.md) 和 [达妙电机](source/module/motor/motor_DM/damiao_motor.md)。详细设计与维护资料从 [文档索引](doc/documentation_index.md) 进入。
 
 电机公共结构与驱动组织见 [电机模块总览](source/module/motor/motor.md)，日志使用方法见 [RTT 日志说明](source/bsp/rtt/rtt.md)。
+
+屏幕点亮步骤、引脚及任务配置见 [LCD 模块说明](source/module/LCD/lcd.md)。
 
 ## 当前进展
 

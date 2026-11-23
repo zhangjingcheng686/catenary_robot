@@ -4,7 +4,7 @@
 
 ## 任务与队列
 
-创建六个业务任务，另保留 defaultTask。FreeRTOS 内核自行创建的空闲任务及已启用的定时器任务另外计算。
+创建七个业务任务，另保留 defaultTask。FreeRTOS 内核自行创建的空闲任务及已启用的定时器任务另外计算。
 
 | 任务 | 优先级 | 栈 Words | 职责 |
 | --- | --- | --- | --- |
@@ -14,6 +14,7 @@
 | SbusReceive | Low | 256 | 保留现有 SBUS 接收与遥控器全局变量 |
 | TeachReceive | Low | 256 | 接收示教器七路目标，发布最新一帧 |
 | HostComm | Low | 1024 | 保留空任务，上位机协议后续接入 |
+| LCDDisplay | Low | 1024 | 每 500 ms 读取反馈/控制快照，局部更新 SPI1 屏幕状态页 |
 | defaultTask | Low | 128 | 保留空循环与 osDelay(1) |
 
 三个队列长度均为 1，消息通过值复制传递。
@@ -77,7 +78,7 @@ RL 当前三个动作函数仍为空，尚不读取 RLCommandQueue。进入该�
 - `source/task/MotorControl.c/.h` 为唯一电机执行任务，维护电机对象、模式及九电机控制目标。
 - `source/task/TeachControl.c/.h`、`ScrewControl.c/.h`、`RLControl.c/.h` 保留各自算法，以无任务循环、无延时的周期函数供 MotorControl 调用。
 - `source/task/RobotManager.c/.h` 只提交模式，不直接发送 CAN，也不挂起或恢复控制任务。
-- `RMtextH7.ioc` 的 FreeRTOS 任务配置已同步为上述七行；原 RLControl 行改为 MotorControl，删除独立 TeachControl、ScrewControl 行。三个队列和两个 IMU 信号量保持现有配置。
+- `RMtextH7.ioc` 的 FreeRTOS 任务配置已同步为上述八行，包含新增 LCDDisplay。原 RLControl 行改为 MotorControl，删除独立 TeachControl、ScrewControl 行。三个队列和两个 IMU 信号量保持现有配置。
 - `Core/Src/freertos.c` 已同步当前任务创建、静态缓冲区、入口声明及 weak 占位函数。具体实现位于 source/task，以强符号覆盖生成的 weak 入口。
 
 重新生成时使用修改后的 `RMtextH7.ioc`。如果 CubeMX 已经打开旧配置，先重新加载磁盘上的文件，避免旧窗口保存覆盖本次修改。保留 ProjectManager 的 Keep User Code 设置，`freertos.c` 的 USER CODE Includes 中继续包含 `robot_messages.h`。
@@ -85,6 +86,19 @@ RL 当前三个动作函数仍为空，尚不读取 RLCommandQueue。进入该�
 CMake 会自动收集 source 下的 C 文件及头文件目录，新增 MotorControl.c 会自动参与构建。用户通过 CubeMX 重新生成后，已核对任务、队列、用户代码区和实际链接入口均保留，并通过 Debug 清理后完整构建。
 
 ## 验证
+
+2026-11-20 接入 LCD 固定测试页，2026-11-22 用户确认实机点亮。状态总览版本沿用 Low 优先级 LCDDisplay 和独立 SPI1，任务栈增为 1024 Words，已同步 CubeMX。每 500 ms 使用现有反馈队列的零等待 Peek 和控制状态只读接口更新页面，不增加任务或队列。
+
+2026-11-23 简化页面：顶部一行显示 MODE、RC、HOST，下方显示九电机角度、力矩和状态；删除 TGT 与底部 WARN，多个电机的异常分别显示在对应行。HOST 当前为 N/A，尚未实现通信在线判断。目标校验和工具保护保持原控制行为，但本页不再显示其诊断原因。此次仅修改显示与文档，不涉及电机编号、控制参数或 CubeMX 配置。
+
+同日因安装位置调整为按键朝下，将页面改为 240×280 竖屏。驱动通过 MADCTL 调整扫描方向，同时改为 Y 偏移20，九电机排版适配30字符宽度；未增加任务、队列或软件逐像素旋转。方向、四边和动态显示需重新上板确认。
+
+同日另按用户确认的 CAN 编号方案，将两侧反馈接收 ID 改为 `0x11 + i`：CAN1 为 0x11..0x14，CAN2 为 0x11..0x15。基础控制 ID 仍分别为 0x01..0x04、0x01..0x05，控制模式保持原配置。电机端 Master ID 须同步修改，完整表格见 [达妙电机配置](../../source/module/motor/motor_DM/damiao_motor.md#当前九电机-id-配置)。
+
+控制任务在周期末发布实际模式、遥控/示教链路、当前模式的目标状态和左右工具停止原因。目标状态使用通用的 `TargetCheckStatus_t`，示教发布现有校验结果；RL 尚未接入目标输入，当前明确发布 WAIT，后续应在此分支发布 RL 校验结果。状态以版本号、打包值、时间戳三个无锁 32 位原子字发布；LCD 有限重试，避免被控制任务抢占后混合两个周期的数据。示教及拧螺丝模块的私有诊断状态只由同一个控制任务访问，遥控全局变量和 MotorFeedback 原刷新方式未改变。反馈/控制快照均检查发布时效，电机数据另检查接收时效。
+
+调试变量 `motor_control_timing` 和 `lcd_display_debug` 用于测量控制周期、绘制耗时和栈余量。状态页上板效果与控制实时性仍需实测。接线、状态缩写和测试步骤见 [LCD 模块说明](../../source/module/LCD/lcd.md)。
+
 
 Debug 构建和链接通过，链接器仍有原有 LOAD 段 RWX 权限警告。生产控制函数体的六组编译期断言检查及原 SBUS 六组检查通过。检查项详见 [代码问题记录](../reviews/code_review_issues.md) 的验证记录。
 

@@ -9,6 +9,7 @@
 typedef struct
 {
     uint8_t stop_latched;
+    ScrewControlStatus_t status;
     uint8_t over_torque_count;
     uint8_t have_feedback;
     uint8_t window_active;
@@ -39,13 +40,19 @@ static int GetScrewDirection(int channel)
 static void ResetMotionTracking(ScrewControlState_t *state)
 {
     uint8_t stop_latched = state->stop_latched;
-    *state = (ScrewControlState_t){.stop_latched = stop_latched};
+    ScrewControlStatus_t status = stop_latched ? state->status : SCREW_STATUS_IDLE;
+    *state = (ScrewControlState_t){.stop_latched = stop_latched, .status = status};
 }
 
 void ScrewControl_ResetMonitoring(void)
 {
     ResetMotionTracking(&left_state);
     ResetMotionTracking(&right_state);
+}
+
+ScrewControlStatus_t ScrewControl_GetStatus(uint8_t side)
+{
+    return side == 0U ? left_state.status : right_state.status;
 }
 
 static void StartPositionWindow(ScrewControlState_t *state,
@@ -83,6 +90,7 @@ static void ControlScrewMotor(MotorCommand_t *command,
         !isfinite(feedback->torque) ||
         now - feedback->last_receive_time_ms > MOTOR_FEEDBACK_TIMEOUT_MS) {
         ResetMotionTracking(state);
+        state->status = SCREW_STATUS_FEEDBACK_OLD;
         return;
     }
 
@@ -93,6 +101,7 @@ static void ControlScrewMotor(MotorCommand_t *command,
     }
 
     command->target.torque_ff = direction * SCREW_WORK_TORQUE_NM;
+    state->status = direction > 0 ? SCREW_STATUS_RUN_POSITIVE : SCREW_STATUS_RUN_NEGATIVE;
 
     /* 一个 CAN 反馈样本只计入一次，重复读取队列不会增加计数。 */
     if (state->have_feedback &&
@@ -115,6 +124,7 @@ static void ControlScrewMotor(MotorCommand_t *command,
     }
     if (state->over_torque_count >= SCREW_TORQUE_CONFIRM_COUNT) {
         state->stop_latched = 1;
+        state->status = SCREW_STATUS_TORQUE_LOCK;
         command->target.torque_ff = 0.0f;
         return;
     }
@@ -139,6 +149,7 @@ static void ControlScrewMotor(MotorCommand_t *command,
     if (feedback->last_receive_time_ms - state->window_start_ms >= SCREW_STALL_WINDOW_MS) {
         if (state->max_position - state->min_position < SCREW_STALL_POSITION_RAD) {
             state->stop_latched = 1;
+            state->status = SCREW_STATUS_STALL_LOCK;
             command->target.torque_ff = 0.0f;
         } else {
             StartPositionWindow(state, feedback);
@@ -160,7 +171,7 @@ void ScrewControl_Update(const MotorFeedback_t *feedback,
     } else {
         *left_command = (MotorCommand_t){.mode = MOTOR_COMMAND_MIT, .enabled = 1};
         *right_command = (MotorCommand_t){.mode = MOTOR_COMMAND_MIT, .enabled = 1};
-        left_state = (ScrewControlState_t){0};
-        right_state = (ScrewControlState_t){0};
+        left_state = (ScrewControlState_t){.status = SCREW_STATUS_REMOTE_OFF};
+        right_state = (ScrewControlState_t){.status = SCREW_STATUS_REMOTE_OFF};
     }
 }

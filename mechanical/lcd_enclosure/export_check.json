@@ -1,0 +1,14 @@
+{
+  "front_cover": {
+    "step_valid": true,
+    "solid_count": 1,
+    "volume_mm3": 9584.336738274622,
+    "stl_boundary_or_non_manifold_edges": 0
+  },
+  "rear_tray": {
+    "step_valid": true,
+    "solid_count": 1,
+    "volume_mm3": 11384.509417001453,
+    "stl_boundary_or_non_manifold_edges": 0
+  }
+}
