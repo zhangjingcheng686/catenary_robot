@@ -21,5 +21,9 @@ ScrewControlStatus_t ScrewControl_GetStatus(uint8_t side);
 /* 由 MotorControl_Task 每周期调用，更新两个拧螺丝电机的 MIT 力矩目标。 */
 void ScrewControl_Update(const MotorFeedback_t *feedback,
                          MotorCommand_t commands[TOTAL_MOTOR_COUNT]);
+void ScrewControl_ProtectRL(const MotorFeedback_t *feedback,
+                            MotorCommand_t commands[TOTAL_MOTOR_COUNT]);
+void ScrewControl_ResetRLMonitoring(void);
+ScrewControlStatus_t ScrewControl_GetRLStatus(uint8_t side);
 
 #endif /* SCREW_CONTROL_H */

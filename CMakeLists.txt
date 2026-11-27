@@ -40,6 +40,13 @@ add_executable(${CMAKE_PROJECT_NAME})
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
 
+# Keep custom DMA placement separate from CubeMX-generated linker scripts.
+target_link_options(${CMAKE_PROJECT_NAME} PRIVATE
+    "-T${CMAKE_CURRENT_SOURCE_DIR}/cmake/uart_dma.ld"
+)
+set_property(TARGET ${CMAKE_PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/uart_dma.ld")
+
 # Link directories setup
 target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
     # Add user defined library search paths

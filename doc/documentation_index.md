@@ -24,6 +24,7 @@
 | BSP | [RTT 日志](../source/bsp/rtt/rtt.md) | 初始化、日志等级、浮点输出及缓冲区行为 |
 | 模块 | [SBUS](../source/module/Dbus/sbus.md) | 遥控器通道与在线状态 |
 | 模块 | [Zigbee](../source/module/Zigbee/zigbee.md) | 示教器七路目标接收 |
+| 模块 | [上下位机通信](../source/module/HostComm/host_protocol.md) | USART10 DMA、二进制帧、九电机反馈与心跳联调 |
 | 模块 | [LCD](../source/module/LCD/lcd.md) | 屏幕初始化、MODE/RC/HOST 与九电机状态显示 |
 | 模块 | [电机模块总览](../source/module/motor/motor.md) | 公共反馈结构、驱动组织与接入位置 |
 | 模块 | [达妙电机](../source/module/motor/motor_DM/damiao_motor.md) | 初始化、控制帧编码与反馈解码 |

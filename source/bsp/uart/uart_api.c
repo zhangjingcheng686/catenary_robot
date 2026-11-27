@@ -1,4 +1,5 @@
 #include "uart_api.h"
+#include "uart_bsp.h"
 #include "usart.h"
 #include "string.h"
 
@@ -41,7 +42,7 @@ uart_status_t uart_rx_cheak(uart_rx_t *uart_rx_msg)
 
 uart_status_t uart_msg_cheak(uart_msg_t *rx_msg)
 {
-    if (rx_msg->huart == NULL)
+    if (rx_msg == NULL || rx_msg->huart == NULL)
     {
         return UART_ERROR;
     }
@@ -110,6 +111,10 @@ uart_status_t uart_rx_init(uart_rx_t *uart_rx_msg)
         return UART_ERROR;
     }
 
+    if (uart_bsp_port_owns(uart_rx_msg->rx_msg->huart)) {
+        return UART_ERROR;
+    }
+
     if (uart_reg_cheak(uart_rx_msg) == UART_ERROR)
     {
         return UART_ERROR;
@@ -156,8 +161,49 @@ uart_status_t uart_tx_send_IT(uart_msg_t *uart_msg)
     {
         return UART_ERROR;
     }
+    if (uart_bsp_port_owns(uart_msg->huart)) {
+        return UART_ERROR;
+    }
     HAL_UART_Transmit_IT(uart_msg->huart, uart_msg->pBuffer, uart_msg->Len);
     return UART_OK;
+}
+
+uart_status_t uart_port_open(const uart_port_config_t *config, uart_port_t **port)
+{
+    if (port == NULL) {
+        return UART_ERROR;
+    }
+    *port = NULL;
+    if (config == NULL || config->huart == NULL) {
+        return UART_ERROR;
+    }
+    /* An interrupt RX registration and a buffered port cannot own the same UART. */
+    uart_msg_t message = {.huart = config->huart};
+    uart_rx_t receiver = {.rx_msg = &message};
+    if (uart_reg_cheak(&receiver) != UART_OK) {
+        return UART_BUSY;
+    }
+    return uart_bsp_port_open(config, port);
+}
+
+bool uart_port_poll(uart_port_t *port, uint32_t now_ms)
+{
+    return uart_bsp_port_poll(port, now_ms);
+}
+
+size_t uart_port_read(uart_port_t *port, uint8_t *data, size_t capacity)
+{
+    return uart_bsp_port_read(port, data, capacity);
+}
+
+uart_status_t uart_port_send(uart_port_t *port, const uint8_t *data, size_t size, uint32_t now_ms)
+{
+    return uart_bsp_port_send(port, data, size, now_ms);
+}
+
+void uart_port_get_stats(const uart_port_t *port, uart_port_stats_t *stats)
+{
+    uart_bsp_port_get_stats(port, stats);
 }
 
 uart_status_t uart_rx_hook_reg(uart_rx_t *uart_rx_msg, void (*hook)(uint8_t *pData, uint32_t size))

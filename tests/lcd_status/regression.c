@@ -8,12 +8,16 @@
 #include <stdatomic.h>
 #include "MotorControl.h"
 #include "MotorFeedback.h"
+#include "HostComm.h"
 #include "DBusSys.h"
 #include "zigbee.h"
 #include "lcd_status.h"
 
 static uint32_t now;
 uint32_t HAL_GetTick(void) { return now; }
+static bool mock_host_online;
+bool HostComm_IsOnline(void) { return mock_host_online; }
+bool MotorFeedback_GetLatest(MotorFeedback_t *out) { (void)out; return false; }
 TestRemote_t remoter;
 uint8_t Remote_Data_Valid;
 uint32_t Zigbee_Last_Update_Time;
@@ -45,6 +49,15 @@ bool LCD_DrawString(uint16_t x, uint16_t y, const char *text, uint16_t fg, uint1
 
 #include "ScrewControl.c"
 #include "TeachControl.c"
+/* Publication tests isolate the RL producer; RL itself is exercised in host_comm tests. */
+uint32_t RLControl_GetEpoch(void) { return 7; }
+TargetCheckStatus_t RLControl_GetStatus(uint8_t *motor) { *motor = UINT8_MAX; return TARGET_STATUS_WAIT; }
+void RLControl_GetReport(RLControlReport_t *out)
+{
+    *out = (RLControlReport_t){.session_id = 77, .generated_time_ms = 1234,
+        .receive_time_ms = 1000, .received_sequence = 65535, .applied_sequence = 65534,
+        .have_received = 1, .have_applied = 1, .reason = RL_REASON_WAIT, .rejected_motor = UINT8_MAX};
+}
 /* Generated afresh from MotorControl.c's publication block by run.py. */
 #include "control_status.inc"
 #include "LCDDisplay.c"
@@ -156,7 +169,9 @@ static void TestPublication(void)
     CHECK(result.screw[0] == SCREW_STATUS_TORQUE_LOCK);
     CHECK(result.screw[1] == SCREW_STATUS_FEEDBACK_OLD);
     active_mode = ROBOT_MODE_RL; PublishControlStatus();
-    CHECK(MotorControl_GetStatus(&result) && result.screw[0] == SCREW_STATUS_RL_BLOCKED && result.target_status == TARGET_STATUS_WAIT);
+    CHECK(MotorControl_GetStatus(&result) && result.screw[0] == ScrewControl_GetRLStatus(0) && result.target_status == TARGET_STATUS_WAIT);
+    CHECK(result.control_epoch == 7 && result.rl.session_id == 77 && result.rl.generated_time_ms == 1234);
+    CHECK(result.rl.received_sequence == 65535 && result.rl.applied_sequence == 65534 && result.rl.have_applied == 1);
     atomic_store(&status_version, 1U);
     CHECK(!MotorControl_GetStatus(&result));
     atomic_store(&status_version, UINT32_MAX - 1U);
@@ -182,9 +197,23 @@ static void TestPartialDrawing(void)
     CHECK(DrawChangedRow(row) && draw_x == 0 && strlen(draw_text) == LCD_STATUS_COLUMNS);
 }
 
+static void TestHostIndicator(void)
+{
+    active_mode = ROBOT_MODE_IDLE;
+    remoter.online = 0;
+    PublishControlStatus();
+    CHECK(RefreshPage() && strstr(displayed.text[0], "MODE:HOME RC:OFF HOST:OFF") != NULL);
+    mock_host_online = true;
+    CHECK(RefreshPage() && strstr(displayed.text[0], "MODE:HOME RC:OFF HOST:OK") != NULL);
+    CHECK(lcd_display_debug.rows_redrawn == 1U);
+    mock_host_online = false;
+    CHECK(RefreshPage() && strstr(displayed.text[0], "MODE:HOME RC:OFF HOST:OFF") != NULL);
+}
+
 int TestMain(void)
 {
     TestView(); TestDriver(); TestScrew(); TestTeach(); TestPublication(); TestPartialDrawing();
+    TestHostIndicator();
     preview_rows = LCD_STATUS_ROWS;
     preview_width = LCD_WIDTH;
     preview_height = LCD_HEIGHT;

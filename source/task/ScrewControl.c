@@ -25,6 +25,8 @@ typedef struct
 
 static ScrewControlState_t left_state;
 static ScrewControlState_t right_state;
+static ScrewControlState_t left_rl_state;
+static ScrewControlState_t right_rl_state;
 
 static int GetScrewDirection(int channel)
 {
@@ -55,6 +57,17 @@ ScrewControlStatus_t ScrewControl_GetStatus(uint8_t side)
     return side == 0U ? left_state.status : right_state.status;
 }
 
+void ScrewControl_ResetRLMonitoring(void)
+{
+    left_rl_state = (ScrewControlState_t){0};
+    right_rl_state = (ScrewControlState_t){0};
+}
+
+ScrewControlStatus_t ScrewControl_GetRLStatus(uint8_t side)
+{
+    return side == 0U ? left_rl_state.status : right_rl_state.status;
+}
+
 static void StartPositionWindow(ScrewControlState_t *state,
                                 const MotorFeedbackItem_t *feedback)
 {
@@ -67,17 +80,17 @@ static void StartPositionWindow(ScrewControlState_t *state,
 }
 
 static void ControlScrewMotor(MotorCommand_t *command,
-                              int channel,
+                              float requested_torque,
                               const MotorFeedbackItem_t *feedback,
                               ScrewControlState_t *state)
 {
-    int direction = GetScrewDirection(channel);
+    int direction = requested_torque > 0.0f ? 1 : requested_torque < 0.0f ? -1 : 0;
     uint32_t now = HAL_GetTick();
 
     /* 纯力矩输出，位置、速度、Kp、Kd 均保持为零。 */
     *command = (MotorCommand_t){.mode = MOTOR_COMMAND_MIT, .enabled = 1};
 
-    /* 摇杆回中后解除停止锁定，允许下一次启动。 */
+    /* 零力矩请求解除锁定：遥控回中，或 RL 工具目标为零。 */
     if (direction == 0) {
         *state = (ScrewControlState_t){0};
         return;
@@ -100,7 +113,7 @@ static void ControlScrewMotor(MotorCommand_t *command,
         state->motion_start_ms = now;
     }
 
-    command->target.torque_ff = direction * SCREW_WORK_TORQUE_NM;
+    command->target.torque_ff = requested_torque;
     state->status = direction > 0 ? SCREW_STATUS_RUN_POSITIVE : SCREW_STATUS_RUN_NEGATIVE;
 
     /* 一个 CAN 反馈样本只计入一次，重复读取队列不会增加计数。 */
@@ -163,9 +176,9 @@ void ScrewControl_Update(const MotorFeedback_t *feedback,
     MotorCommand_t *left_command = &commands[LEFT_SCREW_MOTOR_INDEX];
     MotorCommand_t *right_command = &commands[LEFT_ARM_MOTOR_COUNT + RIGHT_SCREW_MOTOR_INDEX];
     if (remoter.online) {
-        ControlScrewMotor(left_command, remoter.rc.ch[0],
+        ControlScrewMotor(left_command, GetScrewDirection(remoter.rc.ch[0]) * SCREW_WORK_TORQUE_NM,
                          &feedback->motor[LEFT_SCREW_MOTOR_INDEX], &left_state);
-        ControlScrewMotor(right_command, remoter.rc.ch[1],
+        ControlScrewMotor(right_command, GetScrewDirection(remoter.rc.ch[1]) * SCREW_WORK_TORQUE_NM,
                          &feedback->motor[LEFT_ARM_MOTOR_COUNT + RIGHT_SCREW_MOTOR_INDEX],
                          &right_state);
     } else {
@@ -174,4 +187,16 @@ void ScrewControl_Update(const MotorFeedback_t *feedback,
         left_state = (ScrewControlState_t){.status = SCREW_STATUS_REMOTE_OFF};
         right_state = (ScrewControlState_t){.status = SCREW_STATUS_REMOTE_OFF};
     }
+}
+
+void ScrewControl_ProtectRL(const MotorFeedback_t *feedback,
+                            MotorCommand_t commands[TOTAL_MOTOR_COUNT])
+{
+    /* Same monitoring, driven by RL torque requests, independent of RC channels. */
+    const int left = LEFT_SCREW_MOTOR_INDEX;
+    const int right = LEFT_ARM_MOTOR_COUNT + RIGHT_SCREW_MOTOR_INDEX;
+    ControlScrewMotor(&commands[left], commands[left].target.torque_ff,
+                     &feedback->motor[left], &left_rl_state);
+    ControlScrewMotor(&commands[right], commands[right].target.torque_ff,
+                     &feedback->motor[right], &right_rl_state);
 }

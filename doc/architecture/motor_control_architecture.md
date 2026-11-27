@@ -1,6 +1,6 @@
 # 下位机统一电机控制方案
 
-更新日期为 2026-11-20。
+更新日期为 2026-11-24。
 
 ## 任务与队列
 
@@ -13,7 +13,7 @@
 | MotorControl | BelowNormal | 2048 | 初始化电机，每 20 ms 切换模式、计算目标并统一发送 CAN |
 | SbusReceive | Low | 256 | 保留现有 SBUS 接收与遥控器全局变量 |
 | TeachReceive | Low | 256 | 接收示教器七路目标，发布最新一帧 |
-| HostComm | Low | 1024 | 保留空任务，上位机协议后续接入 |
+| HostComm | Low | 1024 | USART10、会话与心跳、反馈/控制结果上传、最新RL目标队列发布 |
 | LCDDisplay | Low | 1024 | 每 500 ms 读取反馈/控制快照，局部更新 SPI1 屏幕状态页 |
 | defaultTask | Low | 128 | 保留空循环与 osDelay(1) |
 
@@ -22,8 +22,8 @@
 | 队列 | 生产者 | 消费者 | 读写方式 |
 | --- | --- | --- | --- |
 | TeachTargetQueue | TeachReceive | MotorControl 内的 TeachControl_Update | 覆盖写，非阻塞取出，本地保留并检查 500 ms 超时 |
-| MotorFeedbackQueue | MotorFeedback | MotorControl、后续 HostComm | 覆盖写，非移除 Peek，支持多个读者 |
-| RLCommandQueue | 后续 HostComm | 后续 MotorControl 内的 RLControl_Update | 当前仅保留创建，业务收发暂未接入 |
+| MotorFeedbackQueue | MotorFeedback | MotorControl、LCDDisplay、HostComm | 覆盖写，非移除 Peek，支持多个读者 |
+| RLCommandQueue | HostComm | MotorControl 内的 RLControl_Update | 覆盖写、非阻塞取出；双重检查会话、模式、参考年龄和目标时效 |
 
 遥控器仍使用原有全局变量。模式请求是 RobotManager 单写、MotorControl 单读的对齐枚举变量，声明为 volatile，不增加互斥锁或应用临界区。实际模式及控制目标由 MotorControl 单独维护。
 
@@ -42,7 +42,7 @@
 
 | 拨杆 ch[4] | 模式 | 本周期执行 |
 | --- | --- | --- |
-| 小于 980 | RL | RLControl_Update，预留九电机控制入口 |
+| 小于 980 | RL | RLControl_Update，经检查后控制九电机 |
 | 大于 1020 | 示教 | TeachControl_Update 控制七个电机，ScrewControl_Update 控制另两个 |
 | 980 至 1020 | 中间档 | 切入时建立原初始姿态，ScrewControl_Update 继续允许遥控拧螺丝 |
 
@@ -52,7 +52,7 @@
 
 进入 RL 后不调用遥控拧螺丝函数。示教与中间档中的拧螺丝控制详见下面的堵转检测说明。
 
-RL 当前三个动作函数仍为空，尚不读取 RLCommandQueue。进入该模式后普通关节保持入口建立的位置，工具输出为零，上位机协议待接入。
+原三个示例动作函数仍为空，RL运行入口已改为消费RLCommandQueue。切入时普通关节先保持、工具为零；上位机目标必须匹配新控制epoch、有效会话，并引用切入后的新鲜反馈。接收/参考年龄200 ms、单电机反馈年龄100 ms为首轮配置；过期或异常后保持普通关节、四个工具清零。反馈缺失时无法保证驱动器停止执行旧目标，详细限制见通信协议。遥控和RL拧螺丝监测状态独立。
 
 ## 拧螺丝力矩控制与堵转检测
 
@@ -75,6 +75,8 @@ RL 当前三个动作函数仍为空，尚不读取 RLCommandQueue。进入该�
 
 ## 文件与重新生成
 
+2026-11-24 接入并台架验证HostComm基础通信后，升级到版本2：双字节帧头/帧尾、16位序号、CRC32；目标69字节、反馈161字节。USART10 RX循环DMA、TX非阻塞DMA；配置已同步，DMA存储仍通过 `cmake/uart_dma.ld` 放在RAM_D2。新增会话握手、参考反馈与生成时间、控制epoch和采用序号，接入RL队列与超时/工具保护。任务和队列数量不变，LCD HOST仍为N/A，RDK节点需适配且新版未自动烧录。详细报文见 [上下位机通信](../../source/module/HostComm/host_protocol.md)。
+
 - `source/task/MotorControl.c/.h` 为唯一电机执行任务，维护电机对象、模式及九电机控制目标。
 - `source/task/TeachControl.c/.h`、`ScrewControl.c/.h`、`RLControl.c/.h` 保留各自算法，以无任务循环、无延时的周期函数供 MotorControl 调用。
 - `source/task/RobotManager.c/.h` 只提交模式，不直接发送 CAN，也不挂起或恢复控制任务。
@@ -89,13 +91,13 @@ CMake 会自动收集 source 下的 C 文件及头文件目录，新增 MotorCon
 
 2026-11-20 接入 LCD 固定测试页，2026-11-22 用户确认实机点亮。状态总览版本沿用 Low 优先级 LCDDisplay 和独立 SPI1，任务栈增为 1024 Words，已同步 CubeMX。每 500 ms 使用现有反馈队列的零等待 Peek 和控制状态只读接口更新页面，不增加任务或队列。
 
-2026-11-23 简化页面：顶部一行显示 MODE、RC、HOST，下方显示九电机角度、力矩和状态；删除 TGT 与底部 WARN，多个电机的异常分别显示在对应行。HOST 当前为 N/A，尚未实现通信在线判断。目标校验和工具保护保持原控制行为，但本页不再显示其诊断原因。此次仅修改显示与文档，不涉及电机编号、控制参数或 CubeMX 配置。
+2026-11-23 简化页面：顶部一行显示 MODE、RC、HOST，下方显示九电机角度、力矩和状态；删除 TGT 与底部 WARN，多个电机的异常分别显示在对应行。2026-11-25 将 HOST 接入 HostComm 的会话状态，显示 `OK` 或 `OFF`，每 500 ms 随页面刷新。目标校验和工具保护保持原控制行为，但本页不再显示其诊断原因。
 
 同日因安装位置调整为按键朝下，将页面改为 240×280 竖屏。驱动通过 MADCTL 调整扫描方向，同时改为 Y 偏移20，九电机排版适配30字符宽度；未增加任务、队列或软件逐像素旋转。方向、四边和动态显示需重新上板确认。
 
 同日另按用户确认的 CAN 编号方案，将两侧反馈接收 ID 改为 `0x11 + i`：CAN1 为 0x11..0x14，CAN2 为 0x11..0x15。基础控制 ID 仍分别为 0x01..0x04、0x01..0x05，控制模式保持原配置。电机端 Master ID 须同步修改，完整表格见 [达妙电机配置](../../source/module/motor/motor_DM/damiao_motor.md#当前九电机-id-配置)。
 
-控制任务在周期末发布实际模式、遥控/示教链路、当前模式的目标状态和左右工具停止原因。目标状态使用通用的 `TargetCheckStatus_t`，示教发布现有校验结果；RL 尚未接入目标输入，当前明确发布 WAIT，后续应在此分支发布 RL 校验结果。状态以版本号、打包值、时间戳三个无锁 32 位原子字发布；LCD 有限重试，避免被控制任务抢占后混合两个周期的数据。示教及拧螺丝模块的私有诊断状态只由同一个控制任务访问，遥控全局变量和 MotorFeedback 原刷新方式未改变。反馈/控制快照均检查发布时效，电机数据另检查接收时效。
+控制任务在周期末发布实际模式、遥控/示教链路、当前模式目标状态、左右工具停止原因，以及RL收到/采用序号、会话、生成时间和拒绝原因。使用版本号保护一组无锁32位原子字，包含扩展的六个详情字；读取者有限重试，避免被控制任务抢占后混合两个周期的数据。RL只通知一个原子会话代次，其他RL及工具私有状态由控制任务单独访问。遥控全局变量和MotorFeedback原刷新方式未改变；反馈/控制快照检查时效。
 
 调试变量 `motor_control_timing` 和 `lcd_display_debug` 用于测量控制周期、绘制耗时和栈余量。状态页上板效果与控制实时性仍需实测。接线、状态缩写和测试步骤见 [LCD 模块说明](../../source/module/LCD/lcd.md)。
 

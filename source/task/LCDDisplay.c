@@ -4,6 +4,7 @@
 #include "lcd_status.h"
 #include "MotorFeedback.h"
 #include "MotorControl.h"
+#include "HostComm.h"
 #include "main.h"
 #include "cmsis_os2.h"
 #include "log.h"
@@ -50,7 +51,7 @@ static bool DrawChangedRow(unsigned int row)
 
 static bool RefreshPage(void)
 {
-    /* Peek 不取走反馈消息，不影响 MotorControl 和未来的 HostComm。 */
+    /* Peek 让 MotorControl、HostComm 和 LCD 共用一份反馈。 */
     if (MotorFeedback_GetLatest(&feedback)) {
         have_feedback = true;
     }
@@ -59,7 +60,7 @@ static bool RefreshPage(void)
     }
     /* 在读取之后取时间，避免任务被抢占时新快照时间晚于 now。 */
     LCDStatus_BuildPage(have_feedback ? &feedback : NULL,
-                        have_control ? &control : NULL, HAL_GetTick(), &page);
+                        have_control ? &control : NULL, HostComm_IsOnline(), HAL_GetTick(), &page);
     lcd_display_debug.rows_redrawn = 0;
     static const uint8_t order[LCD_STATUS_ROWS] = {
         LCD_STATUS_HEADER_ROW, LCD_STATUS_TABLE_ROW,

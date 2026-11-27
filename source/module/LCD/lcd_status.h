@@ -26,6 +26,6 @@ uint16_t LCDStatus_RowY(unsigned int row);
 /* 纯显示转换：允许任一快照为空。不会收队列、修改目标或发送电机命令。 */
 void LCDStatus_BuildPage(const MotorFeedback_t *feedback,
                          const RobotControlStatus_t *control,
-                         uint32_t now_ms, LCDStatusPage_t *page);
+                         bool host_online, uint32_t now_ms, LCDStatusPage_t *page);
 
 #endif

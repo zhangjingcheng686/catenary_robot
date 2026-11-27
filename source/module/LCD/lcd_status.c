@@ -50,7 +50,7 @@ static bool FormatValue(float value, unsigned int decimals, char result[12])
 
 void LCDStatus_BuildPage(const MotorFeedback_t *feedback,
                          const RobotControlStatus_t *control,
-                         uint32_t now_ms, LCDStatusPage_t *page)
+                         bool host_online, uint32_t now_ms, LCDStatusPage_t *page)
 {
     if (page == NULL) {
         return;
@@ -72,8 +72,8 @@ void LCDStatus_BuildPage(const MotorFeedback_t *feedback,
         mode = "OLD";
     }
     const char *remote = control_live ? (control->remote_online ? "OK" : "OFF") : "--";
-    /* HostComm 尚未实现，不能用串口有字节或切到 RL 模式冒充在线。 */
-    (void)snprintf(line, sizeof(line), "MODE:%s RC:%s HOST:N/A", mode, remote);
+    (void)snprintf(line, sizeof(line), "MODE:%s RC:%s HOST:%s",
+                   mode, remote, host_online ? "OK" : "OFF");
     uint16_t header_color = !control_live ? LCD_YELLOW :
                             (control->remote_online ? LCD_CYAN : LCD_RED);
     SetRow(page, LCD_STATUS_HEADER_ROW, line, header_color);

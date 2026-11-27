@@ -20,7 +20,7 @@ typedef struct {
     uint32_t receive_time_ms;
 } TeachTarget_t;
 
-/* 为后续 MIT 控制预留完整目标字段。 */
+/* 内部统一目标：普通关节使用位置/速度，四个工具使用纯力矩。 */
 typedef struct {
     float position;       /* rad */
     float velocity;       /* rad/s */
@@ -33,7 +33,43 @@ typedef struct {
     MotorTarget_t motor[ROBOT_MOTOR_COUNT];
     uint32_t sequence;
     uint32_t receive_time_ms;
+    uint32_t session_id;
+    uint32_t session_generation; /* H7-local connection generation, never sent by RDK. */
+    uint32_t control_epoch;      /* Echo H7's current mode generation. */
+    uint32_t generated_time_ms;  /* RDK monotonic clock; not subtracted from H7 time. */
+    uint32_t reference_sequence;
+    uint32_t reference_time_ms;  /* H7 snapshot time recovered from feedback history. */
 } RLCommand_t;
+
+#define ROBOT_TARGET_TIMEOUT_MS 200U
+#define ROBOT_REFERENCE_TIMEOUT_MS 200U
+#define ROBOT_RL_FEEDBACK_TIMEOUT_MS 100U
+
+typedef enum {
+    RL_REASON_NONE = 0,
+    RL_REASON_WAIT,
+    RL_REASON_SESSION,
+    RL_REASON_MODE,
+    RL_REASON_SEQUENCE,
+    RL_REASON_REFERENCE,
+    RL_REASON_EXPIRED,
+    RL_REASON_INVALID,
+    RL_REASON_LIMIT,
+    RL_REASON_FEEDBACK,
+    RL_REASON_TOOL_LOCK
+} RLRejectReason_t;
+
+typedef struct {
+    uint32_t session_id;
+    uint32_t generated_time_ms;
+    uint32_t receive_time_ms;
+    uint16_t received_sequence;
+    uint16_t applied_sequence;
+    uint8_t have_received;
+    uint8_t have_applied;
+    uint8_t reason;
+    uint8_t rejected_motor;
+} RLControlReport_t;
 
 /* 单个电机的反馈。 */
 typedef struct {
@@ -81,6 +117,8 @@ typedef struct {
     TargetCheckStatus_t target_status; /* 当前模式的目标检查结果，示教与 RL 共用。 */
     uint8_t target_rejected_motor;  /* 九电机索引；255 表示没有。 */
     ScrewControlStatus_t screw[2]; /* 左、右拧螺丝状态。 */
+    uint32_t control_epoch;
+    RLControlReport_t rl;
 } RobotControlStatus_t;
 
 #endif

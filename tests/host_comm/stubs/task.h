@@ -1,0 +1,1 @@
+/* Host task timing is provided by the mocked CMSIS API. */

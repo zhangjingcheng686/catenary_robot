@@ -25,6 +25,7 @@ _Static_assert(ATOMIC_INT_LOCK_FREE == 2 && sizeof(unsigned int) == sizeof(uint3
 static atomic_uint status_version;
 static atomic_uint status_word;
 static atomic_uint status_time_ms;
+static atomic_uint status_detail[6];
 volatile MotorControlTiming_t motor_control_timing = {0};
 
 bool MotorControl_GetStatus(RobotControlStatus_t *status)
@@ -39,6 +40,8 @@ bool MotorControl_GetStatus(RobotControlStatus_t *status)
         }
         uint32_t word = atomic_load(&status_word);
         uint32_t timestamp = atomic_load(&status_time_ms);
+        uint32_t detail[6];
+        for (unsigned int i = 0; i < 6U; i++) { detail[i] = atomic_load(&status_detail[i]); }
         if (before != atomic_load(&status_version)) {
             continue;
         }
@@ -55,7 +58,13 @@ bool MotorControl_GetStatus(RobotControlStatus_t *status)
                                     UINT8_MAX : (uint8_t)((word >> 7) & 15U),
             .screw = {(ScrewControlStatus_t)((word >> 11) & 15U),
                       (ScrewControlStatus_t)((word >> 15) & 15U)},
-            .teach_seen = (word >> 19) & 1U
+            .teach_seen = (word >> 19) & 1U,
+            .control_epoch = detail[0],
+            .rl = {.session_id = detail[1], .generated_time_ms = detail[2],
+                   .receive_time_ms = detail[3], .received_sequence = (uint16_t)detail[4],
+                   .applied_sequence = (uint16_t)(detail[4] >> 16),
+                   .have_received = detail[5] & 1U, .have_applied = (detail[5] >> 1) & 1U,
+                   .reason = (uint8_t)(detail[5] >> 8), .rejected_motor = (uint8_t)(detail[5] >> 16)}
         };
         return true;
     }
@@ -78,19 +87,27 @@ static void PublishControlStatus(void)
         target = TARGET_STATUS_WAIT;
     }
     ScrewControlStatus_t left = active_mode == ROBOT_MODE_RL ?
-                               SCREW_STATUS_RL_BLOCKED : ScrewControl_GetStatus(0);
+                               ScrewControl_GetRLStatus(0) : ScrewControl_GetStatus(0);
     ScrewControlStatus_t right = active_mode == ROBOT_MODE_RL ?
-                                SCREW_STATUS_RL_BLOCKED : ScrewControl_GetStatus(1);
+                                ScrewControl_GetRLStatus(1) : ScrewControl_GetStatus(1);
     uint32_t word = (1UL << 31) | (uint32_t)active_mode |
                     ((uint32_t)(remoter.online != 0U) << 2) |
                     ((uint32_t)teach_online << 3) | ((uint32_t)target << 4) |
                     ((uint32_t)(rejected == UINT8_MAX ? 15U : rejected) << 7) |
                     ((uint32_t)left << 11) | ((uint32_t)right << 15) |
                     ((uint32_t)teach_seen << 19);
+    RLControlReport_t report;
+    RLControl_GetReport(&report);
+    uint32_t detail[6] = {RLControl_GetEpoch(), report.session_id,
+        report.generated_time_ms, report.receive_time_ms,
+        (uint32_t)report.received_sequence | ((uint32_t)report.applied_sequence << 16),
+        (uint32_t)report.have_received | ((uint32_t)report.have_applied << 1) |
+        ((uint32_t)report.reason << 8) | ((uint32_t)report.rejected_motor << 16)};
     uint32_t version = atomic_load(&status_version);
     atomic_store(&status_version, version + 1U);
     atomic_store(&status_word, word);
     atomic_store(&status_time_ms, now);
+    for (unsigned int i = 0; i < 6U; i++) { atomic_store(&status_detail[i], detail[i]); }
     atomic_store(&status_version, version + 2U);
 }
 
@@ -346,7 +363,7 @@ static void RunControlCycle(void)
             ScrewControl_Update(&feedback, motor_commands);
             break;
         case ROBOT_MODE_RL:
-            RLControl_Update(motor_commands);
+            RLControl_Update(&feedback, motor_commands);
             break;
         case ROBOT_MODE_IDLE:
         default:

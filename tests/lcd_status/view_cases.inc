@@ -20,14 +20,14 @@ static void TestView(void)
         fb.motor[i] = (MotorFeedbackItem_t){.position = 1.5707963f, .torque = -1.5f,
             .last_receive_time_ms = now, .valid = 1, .error_code = 1};
     }
-    LCDStatus_BuildPage(NULL, NULL, now, NULL);
-    LCDStatus_BuildPage(NULL, NULL, now, &view);
-    CHECK(strstr(view.text[0], "MODE:START RC:-- HOST:N/A") != NULL);
+    LCDStatus_BuildPage(NULL, NULL, false, now, NULL);
+    LCDStatus_BuildPage(NULL, NULL, false, now, &view);
+    CHECK(strstr(view.text[0], "MODE:START RC:-- HOST:OFF") != NULL);
     CHECK(view.color[0] == LCD_YELLOW);
     CHECK(strstr(view.text[first_motor], "WAIT") != NULL && strstr(view.text[first_motor], "--") != NULL);
 
-    LCDStatus_BuildPage(&fb, &status, now, &view);
-    CHECK(strstr(view.text[0], "MODE:TEACH RC:OK HOST:N/A") != NULL && view.color[0] == LCD_CYAN);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
+    CHECK(strstr(view.text[0], "MODE:TEACH RC:OK HOST:OFF") != NULL && view.color[0] == LCD_CYAN);
     CHECK(strstr(view.text[LCD_STATUS_TABLE_ROW], "MOTOR") != NULL);
     CHECK(strstr(view.text[first_motor], "90.0") != NULL && strstr(view.text[first_motor], "-1.50") != NULL);
     CHECK(strstr(view.text[first_motor], "ON") != NULL && view.color[first_motor] == LCD_WHITE);
@@ -44,8 +44,8 @@ static void TestView(void)
     CHECK(LCDStatus_RowY(LCD_STATUS_ROWS) == LCD_HEIGHT);
     status.mode = (RobotMode_t)3;
     status.remote_online = 0;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
-    CHECK(strstr(view.text[0], "MODE:UNKNOWN RC:OFF HOST:N/A") != NULL &&
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
+    CHECK(strstr(view.text[0], "MODE:UNKNOWN RC:OFF HOST:OFF") != NULL &&
           strlen(view.text[0]) == LCD_STATUS_COLUMNS && IsCentered(view.text[0]));
     status.mode = ROBOT_MODE_TEACH;
     status.remote_online = 1;
@@ -58,50 +58,50 @@ static void TestView(void)
         demo.motor[i].position = demo_angles[i] * (3.1415926f / 180.0f);
         demo.motor[i].torque = demo_torques[i];
     }
-    LCDStatus_BuildPage(&demo, &status, now, &preview_page);
+    LCDStatus_BuildPage(&demo, &status, true, now, &preview_page);
 
     status.remote_online = 0;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
-    CHECK(strstr(view.text[0], "RC:OFF HOST:N/A") != NULL && view.color[0] == LCD_RED);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
+    CHECK(strstr(view.text[0], "RC:OFF HOST:OFF") != NULL && view.color[0] == LCD_RED);
     CHECK(strstr(view.text[first_motor], "ON") != NULL);
     status.remote_online = 1;
     status.publish_time_ms = now - 101U;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
-    CHECK(strstr(view.text[0], "MODE:OLD RC:-- HOST:N/A") != NULL && view.color[0] == LCD_YELLOW);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
+    CHECK(strstr(view.text[0], "MODE:OLD RC:-- HOST:OFF") != NULL && view.color[0] == LCD_YELLOW);
     status.publish_time_ms = now - 100U;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
     CHECK(strstr(view.text[0], "RC:OK") != NULL);
     status.publish_time_ms = now;
     status.mode = ROBOT_MODE_IDLE;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
     CHECK(strstr(view.text[0], "MODE:HOME") != NULL && strstr(view.text[0], "STOP") == NULL);
     status.mode = ROBOT_MODE_RL;
     status.target_status = TARGET_STATUS_WAIT;
-    LCDStatus_BuildPage(&fb, &status, now, &preview_rl_page);
-    CHECK(strstr(preview_rl_page.text[0], "MODE:RL RC:OK HOST:N/A") != NULL);
+    LCDStatus_BuildPage(&fb, &status, true, now, &preview_rl_page);
+    CHECK(strstr(preview_rl_page.text[0], "MODE:RL RC:OK HOST:OK") != NULL);
     status.mode = ROBOT_MODE_TEACH;
     status.target_status = TARGET_STATUS_ACTIVE;
-    LCDStatus_BuildPage(&fb, &status, now, &unchanged);
+    LCDStatus_BuildPage(&fb, &status, false, now, &unchanged);
     /* Removing diagnostics from the page must not convert them into a new
      * aggregate warning or change motor feedback. Control checks remain tested. */
     for (unsigned int target = TARGET_STATUS_WAIT; target <= TARGET_STATUS_INACTIVE; target++) {
         status.target_status = (TargetCheckStatus_t)target;
         status.screw[0] = SCREW_STATUS_STALL_LOCK;
         status.screw[1] = SCREW_STATUS_TORQUE_LOCK;
-        LCDStatus_BuildPage(&fb, &status, now, &view);
+        LCDStatus_BuildPage(&fb, &status, false, now, &view);
         CHECK(memcmp(&view, &unchanged, sizeof(view)) == 0);
     }
 
     fb.motor[1].last_receive_time_ms = now - 501U;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
     CHECK(strstr(view.text[first_motor + 1U], "OLD") != NULL && strstr(view.text[first_motor + 1U], "90.0") == NULL);
     CHECK(view.color[first_motor + 1U] == LCD_YELLOW && view.color[first_motor] == LCD_WHITE);
     preview_old_page = view;
     fb.motor[1].last_receive_time_ms = now - 500U;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
     CHECK(strstr(view.text[first_motor + 1U], "ON") != NULL);
     fb.publish_time_ms = now - 101U;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
     for (unsigned int i = 0; i < ROBOT_MOTOR_COUNT; i++) {
         CHECK(strstr(view.text[first_motor + i], "OLD") != NULL &&
               strstr(view.text[first_motor + i], "90.0") == NULL);
@@ -109,14 +109,14 @@ static void TestView(void)
     fb.publish_time_ms = now;
     fb.motor[1].last_receive_time_ms = now;
     fb.motor[1].valid = 0;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
     CHECK(strstr(view.text[first_motor + 1U], "OLD") != NULL);
     fb.motor[1].valid = 1;
 
     /* Each failed motor keeps its own indication; concurrent faults are visible. */
     fb.motor[0].error_code = 8;
     fb.motor[8].error_code = 0xE;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
     CHECK(strstr(view.text[first_motor], "E08") != NULL && view.color[first_motor] == LCD_RED);
     CHECK(strstr(view.text[first_motor + 8U], "E0E") != NULL && view.color[first_motor + 8U] == LCD_RED);
     fb.motor[0].error_code = fb.motor[8].error_code = 1;
@@ -124,33 +124,33 @@ static void TestView(void)
         char expected[6];
         (void)snprintf(expected, sizeof(expected), "E%02X", code);
         fb.motor[3].error_code = code;
-        LCDStatus_BuildPage(&fb, &status, now, &view);
+        LCDStatus_BuildPage(&fb, &status, false, now, &view);
         CHECK(strstr(view.text[first_motor + 3U], expected) != NULL && view.color[first_motor + 3U] == LCD_RED);
     }
     fb.motor[3].error_code = 3;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
     CHECK(strstr(view.text[first_motor + 3U], "U03") != NULL && view.color[first_motor + 3U] == LCD_YELLOW);
     fb.motor[3].error_code = 0;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
     CHECK(strstr(view.text[first_motor + 3U], "DIS") != NULL && view.color[first_motor + 3U] == LCD_YELLOW);
     fb.motor[3].error_code = 1;
     fb.motor[2].position = NAN;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
     CHECK(strstr(view.text[first_motor + 2U], "BAD") != NULL && view.color[first_motor + 2U] == LCD_RED);
     fb.motor[2].position = INFINITY;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
     CHECK(strstr(view.text[first_motor + 2U], "BAD") != NULL);
     fb.motor[2].position = 1e30f;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
     CHECK(strstr(view.text[first_motor + 2U], "BAD") != NULL);
     fb.motor[2].position = 0;
     fb.motor[2].torque = -0.00001f;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
     CHECK(strstr(view.text[first_motor + 2U], "-0.00") == NULL);
     now = 32;
     fb.publish_time_ms = status.publish_time_ms = UINT32_MAX - 7U;
     for (unsigned int i = 0; i < ROBOT_MOTOR_COUNT; i++) fb.motor[i].last_receive_time_ms = UINT32_MAX - 15U;
-    LCDStatus_BuildPage(&fb, &status, now, &view);
-    CHECK(strstr(view.text[0], "MODE:TEACH RC:OK HOST:N/A") != NULL);
+    LCDStatus_BuildPage(&fb, &status, false, now, &view);
+    CHECK(strstr(view.text[0], "MODE:TEACH RC:OK HOST:OFF") != NULL);
     for (unsigned int i = 0; i < ROBOT_MOTOR_COUNT; i++) CHECK(strstr(view.text[first_motor + i], "ON") != NULL);
 }
