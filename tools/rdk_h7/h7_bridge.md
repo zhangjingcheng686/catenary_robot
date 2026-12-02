@@ -27,9 +27,15 @@ ros2 topic hz /h7/joint_states
 | 话题 | 类型 | 内容 |
 | --- | --- | --- |
 | `/h7/status` | std_msgs/String，JSON | 串口是否打开、会话确认、心跳往返时间、反馈接收年龄、目标拒绝原因、解析错误计数 |
-| `/h7/feedback` | std_msgs/String，JSON | H7完整反馈：模式、遥控、会话、快照/控制代次、九电机、目标采用序号及拒绝原因 |
+| `/h7/feedback` | std_msgs/String，JSON | H7完整反馈：模式、遥控、会话、快照/控制代次、九电机、RL 左右夹紧确认、目标采用序号及拒绝原因 |
 | `/h7/joint_states` | sensor_msgs/JointState | 九电机位置rad、力矩Nm；无速度数据，velocity为空；失效测量为NaN |
 | `/h7/target` | jcw_h7_interfaces/H7Target | 策略产生的新目标，仅显式开启输出时允许转发 |
+
+RL 模式的 `claw_clamped` 按 `left`、`right` 提供两路 0/1。1 表示确认夹紧，0 表示未确认夹紧。旧固件、非 RL 模式、遥控离线、会话失效或控制状态过期时，此字段为 `null`。实际承重确认由独立反馈产生。
+
+新固件还提供同帧 `jaw_state.left/right`，包含 `UNKNOWN`、`OPENING`、`OPEN`、`CLOSING`、`CLOSED`、`FAULT`。旧 148 字节帧的 `jaw_state` 为 `null`。
+
+桥先使用兼容握手。检测到 STM32 支持精简反馈后，在同一会话请求 156 字节的 RL 整帧，保留每 50 帧一次的完整诊断。精简帧中 `compact_feedback` 为 `true`，`target_status`、`command_age_ms` 和 `link_rejection` 为 `null`。九电机反馈、模式、遥控状态和目标回执保持原 JSON 字段。
 
 串口打开不等于通信成功：需同时观察反馈在更新、`session_confirmed=true` 和心跳RTT。有控制板但没接电机时电机数据为空/NaN，readiness为MOTOR_FEEDBACK，属于预期现象。HOME或TEACH下readiness为MODE_OR_RC，不影响反馈接收。
 
@@ -61,11 +67,11 @@ ros2 run jcw_link_v2 h7_bridge --ros-args -p port:=/dev/serial/by-id/usb-HDSC_CD
 - `header.stamp`：策略生成目标时的ROS时钟，必须新于上次目标且不超过100ms；`frame_id`固定为 `h7_motor_coordinates`。
 - `generated_time_ms`：同一RDK上的 `int(time.monotonic()*1000) & 0xffffffff`，表示真实生成时刻，不允许在转发时刷新旧目标时间。
 - `session_id`、`control_epoch`、`reference_sequence`：必须复制**策略实际采用的反馈**中的session_id、control_epoch、feedback_sequence，不得用当前最新反馈替换旧动作的参考编号。
-- `targets[9]`：H7顺序 `L1,L2,L3-C,L4-S,R1,R2,R3,R4-C,R5-S`；下标0、1、4、5、6为位置rad，下标2、3、7、8为力矩Nm。
+- `targets[9]`：H7顺序 `L1,L2,L3-C,L4-S,R1,R2,R3,R4-C,R5-S`。下标 0、1、4、5、6 为位置 rad，下标 3、8 为套筒力矩 N·m，下标 2、7 为夹爪请求（无量纲，+1 夹紧，−1 松开，0 停止或解锁）。
 
 ROS仿真顺序 `[joint1,joint2,joint3,joint4,joint5,Lclaw,Rclaw,Lscrew,Rscrew]` 对应 H7 下标 `[0,4,5,1,6,2,7,3,8]`。夹爪丝杠位置和拧螺丝速度必须先改成约定的力矩指令，不能直接搬用旧策略字段。零位、方向、减速比及策略观测仍须由双方核对，节点不默认完成标定。
 
-目标只在回调时转发一次，不缓存重发。需要会话一致、RL模式、遥控在线、当前九电机反馈使能且新鲜；参考反馈也需可查且新鲜。位置边界±120°，夹爪±12Nm，拧螺丝±1.5Nm，与现有H7配置一致。任何前置检查失败只拒绝本条目标，H7仍有自身保护与超时处理。
+目标只在回调时转发一次，不缓存重发。需要会话一致、RL 模式、遥控在线，当前九电机反馈已使能且新鲜，参考反馈可查且新鲜。L2 和 R3 的位置边界为 ±180°，L1、R1 和 R2 为 ±120°。拧螺丝为 ±1.5 N·m。只有收到新版固件的 RL 夹紧反馈扩展，节点才转发非零夹爪请求。H7 执行同样的目标限位，并处理超时。
 
 H7目标200ms过期、参考200ms过期；RDK入口目前采取更严格的100ms反馈/目标年龄限制。策略停止输出后节点继续心跳，但**不会重复上一个目标延长其寿命**。H7对工具清零、普通关节保持的具体行为见 [协议](../../source/module/HostComm/host_protocol.md)。
 

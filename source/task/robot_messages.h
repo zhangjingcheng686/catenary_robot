@@ -108,6 +108,15 @@ typedef enum {
     SCREW_STATUS_RL_BLOCKED
 } ScrewControlStatus_t;
 
+typedef enum {
+    CLAW_FEEDBACK_UNKNOWN = 0,
+    CLAW_FEEDBACK_OPENING,
+    CLAW_FEEDBACK_OPEN,
+    CLAW_FEEDBACK_CLOSING,
+    CLAW_FEEDBACK_CLOSED,
+    CLAW_FEEDBACK_FAULT
+} ClawFeedbackState_t;
+
 typedef struct {
     uint32_t publish_time_ms;
     RobotMode_t mode;              /* 实际完成本周期控制的模式。 */
@@ -117,6 +126,8 @@ typedef struct {
     TargetCheckStatus_t target_status; /* 当前模式的目标检查结果，示教与 RL 共用。 */
     uint8_t target_rejected_motor;  /* 九电机索引；255 表示没有。 */
     ScrewControlStatus_t screw[2]; /* 左、右拧螺丝状态。 */
+    uint8_t claw_clamped_mask;      /* RL 模式下已完成夹紧，bit0 左、bit1 右。 */
+    uint8_t claw_states;            /* RL 开合状态，每侧 3 位，低位为左爪。 */
     uint32_t control_epoch;
     RLControlReport_t rl;
 } RobotControlStatus_t;

@@ -1,4 +1,5 @@
 #include "TeachControl.h"
+#include "ClawControl.h"
 #include "cmsis_os2.h"
 #include "zigbee.h"
 #include "log.h"
@@ -14,6 +15,11 @@ static TeachTarget_t target;
 static uint8_t have_target;
 static TargetCheckStatus_t control_status = TARGET_STATUS_WAIT;
 static uint8_t rejected_motor = UINT8_MAX;
+
+#define TEACH_CLAW_DEADBAND_DEG 30.0f
+
+static ClawControlState_t left_claw;
+static ClawControlState_t right_claw;
 
 static inline float DegToRad(float deg)
 {
@@ -47,49 +53,20 @@ static void FollowMotorAngle(MotorCommand_t *command, int motor_index, float tar
     command->target.velocity = DEMO_FOLLOW_VELOCITY;
 }
 
-static float MapClawInputToTorque(float input_deg)
+static void FollowClawTorque(MotorCommand_t commands[TOTAL_MOTOR_COUNT],
+                             const MotorFeedback_t *feedback, int motor_index, float input_deg,
+                             uint32_t now, ClawControlState_t *claw)
 {
-    if (input_deg <= CLAW_INPUT_MIN_DEG) {
-        return CLAW_TORQUE_MIN_NM;
-    }
-    if (input_deg < CLAW_INPUT_LOW_DEG) {
-        return CLAW_TORQUE_MIN_NM +
-               (input_deg - CLAW_INPUT_MIN_DEG) *
-               (CLAW_TORQUE_LOW_NM - CLAW_TORQUE_MIN_NM) /
-               (CLAW_INPUT_LOW_DEG - CLAW_INPUT_MIN_DEG);
-    }
-
-    if (input_deg < CLAW_INPUT_DEADBAND_MIN_DEG) {
-        return CLAW_TORQUE_LOW_NM +
-               (input_deg - CLAW_INPUT_LOW_DEG) *
-               (0.0f - CLAW_TORQUE_LOW_NM) /
-               (CLAW_INPUT_DEADBAND_MIN_DEG - CLAW_INPUT_LOW_DEG);
-    }
-
-    if (input_deg <= CLAW_INPUT_DEADBAND_MAX_DEG) {
-        return 0.0f;
-    }
-
-    if (input_deg < CLAW_INPUT_HIGH_DEG) {
-        return (input_deg - CLAW_INPUT_DEADBAND_MAX_DEG) *
-               CLAW_TORQUE_HIGH_NM /
-               (CLAW_INPUT_HIGH_DEG - CLAW_INPUT_DEADBAND_MAX_DEG);
-    }
-
-    if (input_deg < CLAW_INPUT_MAX_DEG) {
-        return CLAW_TORQUE_HIGH_NM +
-               (input_deg - CLAW_INPUT_HIGH_DEG) *
-               (CLAW_TORQUE_MAX_NM - CLAW_TORQUE_HIGH_NM) /
-               (CLAW_INPUT_MAX_DEG - CLAW_INPUT_HIGH_DEG);
-    }
-
-    return CLAW_TORQUE_MAX_NM;
-}
-
-static void FollowClawTorque(MotorCommand_t *command, float input_deg)
-{
+    MotorCommand_t *command = &commands[motor_index];
     *command = (MotorCommand_t){.mode = MOTOR_COMMAND_MIT, .enabled = 1};
-    command->target.torque_ff = MapClawInputToTorque(input_deg);
+    int direction = (input_deg > TEACH_CLAW_DEADBAND_DEG) -
+                    (input_deg < -TEACH_CLAW_DEADBAND_DEG);
+    command->target.torque_ff = ClawControl_Update(claw, &feedback->motor[motor_index], direction, now);
+    if (claw->phase == CLAW_STOPPED && claw->stop_status != TARGET_STATUS_ACTIVE &&
+        rejected_motor == UINT8_MAX) {
+        rejected_motor = (uint8_t)motor_index;
+        control_status = claw->stop_status;
+    }
 }
 
 static void StopClawTorque(MotorCommand_t commands[TOTAL_MOTOR_COUNT])
@@ -98,12 +75,18 @@ static void StopClawTorque(MotorCommand_t commands[TOTAL_MOTOR_COUNT])
         (MotorCommand_t){.mode = MOTOR_COMMAND_MIT, .enabled = 1};
     commands[LEFT_ARM_MOTOR_COUNT + RIGHT_CLAW_MOTOR_INDEX] =
         (MotorCommand_t){.mode = MOTOR_COMMAND_MIT, .enabled = 1};
+    if (have_target) {
+        ClawControl_Stop(&left_claw, control_status);
+        ClawControl_Stop(&right_claw, control_status);
+    }
 }
 
 void TeachControl_Reset(void)
 {
     target = (TeachTarget_t){0};
     have_target = 0;
+    left_claw = (ClawControlState_t){0};
+    right_claw = (ClawControlState_t){0};
     control_status = TARGET_STATUS_WAIT;
     rejected_motor = UINT8_MAX;
 }
@@ -125,7 +108,8 @@ void TeachControl_Update(const MotorFeedback_t *feedback,
     }
     rejected_motor = UINT8_MAX;
     control_status = have_target ? TARGET_STATUS_EXPIRED : TARGET_STATUS_WAIT;
-    if (!have_target || HAL_GetTick() - target.receive_time_ms > ZIGBEE_TARGET_TIMEOUT_MS) {
+    uint32_t now = HAL_GetTick();
+    if (!have_target || now - target.receive_time_ms > ZIGBEE_TARGET_TIMEOUT_MS) {
         StopClawTorque(commands);
         return;
     }
@@ -142,7 +126,7 @@ void TeachControl_Update(const MotorFeedback_t *feedback,
     /* 七路输入映射至九电机数组，跳过左侧拧螺丝电机。 */
     for (int i = 0; i < LEFT_CONTROLLED_MOTOR_COUNT; i++) {
         if (i == LEFT_CLAW_ARRAY_INDEX) {
-            FollowClawTorque(&commands[i], target.input_deg[i]);
+            FollowClawTorque(commands, feedback, i, target.input_deg[i], now, &left_claw);
         } else {
             FollowMotorAngle(&commands[i], i, target.input_deg[i]);
         }
@@ -151,7 +135,8 @@ void TeachControl_Update(const MotorFeedback_t *feedback,
         int input_index = LEFT_CONTROLLED_MOTOR_COUNT + i;
         int command_index = LEFT_ARM_MOTOR_COUNT + i;
         if (i == RIGHT_CLAW_ARRAY_INDEX) {
-            FollowClawTorque(&commands[command_index], target.input_deg[input_index]);
+            FollowClawTorque(commands, feedback, command_index, target.input_deg[input_index],
+                             now, &right_claw);
         } else {
             FollowMotorAngle(&commands[command_index], input_index, target.input_deg[input_index]);
         }

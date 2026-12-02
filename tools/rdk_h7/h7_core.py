@@ -7,6 +7,8 @@ from .h7_protocol import Parser, encode, encode_session, encode_target, decode_f
 NAMES = ('L1', 'L2', 'L3-C', 'L4-S', 'R1', 'R2', 'R3', 'R4-C', 'R5-S')
 JOINTS = (0, 1, 4, 5, 6)
 TOOLS = (2, 3, 7, 8)
+# The command fields and the firmware's pi boundary both use float32.
+WRIST_POSITION_LIMIT_RAD = struct.unpack('<f', struct.pack('<f', math.pi))[0]
 
 
 class H7Link:
@@ -21,23 +23,32 @@ class H7Link:
         self.target_sequence = 0
         self.pending = {}
         self.last_hello = self.last_heartbeat = float('-inf')
+        self.compact_hello = None
+        self.compact_confirmed = False
         self.rtt_ms = None
         self.rejected_targets = self.sent_targets = self.bad_frames = 0
         self.history = []
 
-    def _request(self, cmd, now):
+    def _request(self, cmd, now, compact=False):
         seq = self.sequence
         self.sequence = (seq + 1) & 0xffff
         self.pending[(cmd | 0x80, seq)] = now
-        return encode_session(seq, self.session_id) if cmd == 4 else encode(cmd, seq)
+        if cmd == 4:
+            self.compact_hello = seq if compact else None
+            return encode_session(seq, self.session_id, compact=compact)
+        return encode(cmd, seq)
 
     def tick(self, now):
         self.pending = {k: v for k, v in self.pending.items() if now - v <= .5}
         if self.feedback_at is not None and now - self.feedback_at > .5:
             self.confirmed = False
+            self.compact_confirmed = False
         out = []
-        if not self.confirmed and now - self.last_hello >= .25:
-            out.append(self._request(4, now))
+        upgrade = (self.confirmed and not self.compact_confirmed and self.feedback is not None
+                   and self.feedback['session_id'] == self.session_id
+                   and self.feedback['session_valid'] and self.feedback['compact_feedback_supported'])
+        if (not self.confirmed or upgrade) and now - self.last_hello >= .25:
+            out.append(self._request(4, now, compact=upgrade))
             self.last_hello = now
         if now - self.last_heartbeat >= .1:
             out.append(self._request(3, now))
@@ -59,6 +70,7 @@ class H7Link:
                         self.pending.clear()
                     if not f['session_valid'] or f['session_id'] != self.session_id:
                         self.confirmed = False
+                        self.compact_confirmed = False
                     self.feedback, self.feedback_at = f, now
                     self.history.append((f, now))
                     self.history = self.history[-32:]
@@ -67,6 +79,8 @@ class H7Link:
                     version, valid, mode, rc, sid, epoch, uptime = struct.unpack('<4B3I', payload)
                     if version == 2 and valid == 1 and sid == self.session_id:
                         self.confirmed = True
+                        if seq == self.compact_hello:
+                            self.compact_confirmed = True
                         self.pending.pop((cmd, seq))
                 elif cmd == 0x83 and len(payload) == 4 and (cmd, seq) in self.pending:
                     self.rtt_ms = 1000 * (now - self.pending.pop((cmd, seq)))
@@ -111,9 +125,16 @@ class H7Link:
         if len(values) != 9 or not all(math.isfinite(v) for v in values):
             raise ValueError('nine finite targets required')
         for i in JOINTS:
-            if abs(values[i]) > math.radians(120):
-                raise ValueError(f'{NAMES[i]} position outside +/-120 deg')
-        for i, limit in ((2, 12), (7, 12), (3, 1.5), (8, 1.5)):
+            wrist = NAMES[i] in ('L2', 'R3')
+            limit = WRIST_POSITION_LIMIT_RAD if wrist else math.radians(120)
+            if abs(values[i]) > limit:
+                raise ValueError(f'{NAMES[i]} position outside +/-{180 if wrist else 120} deg')
+        for i in (2, 7):
+            if values[i] not in (-1.0, 0.0, 1.0):
+                raise ValueError(f'{NAMES[i]} requires -1, 0 or +1 for opening, stop or closing')
+            if values[i] != 0.0 and self.feedback.get('claw_clamped') is None:
+                raise ValueError('H7 firmware does not report RL claw confirmation')
+        for i, limit in ((3, 1.5), (8, 1.5)):
             if abs(values[i]) > limit:
                 raise ValueError(f'{NAMES[i]} torque outside +/-{limit} Nm')
         frame = encode_target(self.target_sequence, self.session_id, epoch,

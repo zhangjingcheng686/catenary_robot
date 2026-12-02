@@ -74,10 +74,10 @@ class Parser:
         return frames
 
 
-def encode_session(sequence, session_id):
+def encode_session(sequence, session_id, compact=False):
     if not 0 < session_id <= 0xffffffff:
         raise ValueError('session ID must be nonzero uint32')
-    return encode(0x04, sequence, struct.pack('<B3xI', 2, session_id))
+    return encode(0x04, sequence, struct.pack('<BB2xI', 2, int(compact), session_id))
 
 
 def encode_target(sequence, session_id, control_epoch, generated_ms, reference_sequence, targets):
@@ -89,14 +89,33 @@ def encode_target(sequence, session_id, control_epoch, generated_ms, reference_s
 
 
 def decode_feedback(payload):
-    if len(payload) != 148 or payload[0] != 2:
+    if len(payload) not in (143, 148, 149) or payload[0] != 2:
         raise ValueError('unsupported feedback schema; new firmware requires schema 2')
-    version, flags, mode, rc, uptime, snapshot_seq, snapshot_age, session_id, epoch = struct.unpack_from('<4B5I', payload)
-    observed_seq, applied_seq, result_flags, reason, rejected_motor, target_status = struct.unpack_from('<HH4B', payload, 24)
-    generated_ms, command_age, link_rejection, _ = struct.unpack_from('<IHBB', payload, 32)
+    compact = len(payload) == 143
+    if compact:
+        version, flags = payload[:2]
+        mode = (flags >> 5) & 3
+        rc = (flags >> 7) if flags & 2 else 255
+        uptime, snapshot_seq, snapshot_age, session_id, epoch = struct.unpack_from('<5I', payload, 2)
+        observed_seq, applied_seq, result_flags, reason, rejected_motor = struct.unpack_from('<HH3B', payload, 22)
+        generated_ms, claw_state = struct.unpack_from('<IB', payload, 29)
+        target_status = command_age = link_rejection = None
+        motor_offset = 34
+    else:
+        version, flags, mode, rc, uptime, snapshot_seq, snapshot_age, session_id, epoch = struct.unpack_from('<4B5I', payload)
+        observed_seq, applied_seq, result_flags, reason, rejected_motor, target_status = struct.unpack_from('<HH4B', payload, 24)
+        generated_ms, command_age, link_rejection, claw_state = struct.unpack_from('<IHBB', payload, 32)
+        motor_offset = 40
+    claw_clamped = None
+    jaw_state = None
+    if mode == 1 and rc == 1 and (flags & 0x12) == 0x12 and (claw_state & 0x20):
+        claw_clamped = {'left': claw_state & 1, 'right': (claw_state >> 1) & 1}
+        if len(payload) != 148:
+            labels = ('UNKNOWN', 'OPENING', 'OPEN', 'CLOSING', 'CLOSED', 'FAULT', 'UNKNOWN', 'UNKNOWN')
+            jaw_state = {'left': labels[payload[-1] & 7], 'right': labels[(payload[-1] >> 3) & 7]}
     motors = []
     for index, name in enumerate(MOTOR_NAMES):
-        position, torque, age, state, valid = struct.unpack_from('<ffHBB', payload, 40 + 12 * index)
+        position, torque, age, state, valid = struct.unpack_from('<ffHBB', payload, motor_offset + 12 * index)
         usable = bool(valid) and math.isfinite(position) and math.isfinite(torque)
         motors.append({'name': name, 'position_rad': position if usable else None,
                        'torque_nm': torque if usable else None, 'age_ms': age,
@@ -111,7 +130,9 @@ def decode_feedback(payload):
             'control_received_target': bool(result_flags & 1), 'control_reason': reason,
             'rejected_motor': rejected_motor, 'target_status': target_status,
             'target_generated_ms': generated_ms, 'command_age_ms': command_age,
-            'link_rejection': link_rejection, 'motors': motors}
+            'link_rejection': link_rejection, 'claw_clamped': claw_clamped, 'jaw_state': jaw_state,
+            'compact_feedback': compact, 'compact_feedback_supported': compact or bool(flags & 0x20),
+            'motors': motors}
 
 
 class FeedbackSequenceTracker:

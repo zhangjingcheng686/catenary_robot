@@ -9,14 +9,21 @@
 #include "task.h"
 #include <stdatomic.h>
 
-#define HOST_RX_FLAG 1U
+#define HOST_WAKE_FLAG 1U
 #define HOST_RX_BUDGET 512U
+
+typedef struct {
+    MotorFeedback_t snapshot;
+    uint32_t last_sequence;
+    bool have_sequence;
+    bool pending;
+} HostFeedbackTx_t;
 
 volatile HostCommDiagnostics_t host_comm_diagnostics;
 volatile RLCommand_t host_observed_target;
 static HostLink_t host_link;
 static atomic_bool host_session_online;
-static osThreadId_t host_thread;
+extern osThreadId_t HostCommHandle;
 extern osMessageQueueId_t RLCommandQueueHandle;
 
 bool HostComm_IsOnline(void)
@@ -24,11 +31,47 @@ bool HostComm_IsOnline(void)
     return atomic_load_explicit(&host_session_online, memory_order_relaxed);
 }
 
-static void NotifyFromISR(void)
+void HostComm_Notify(void)
 {
-    if (host_thread != NULL) {
-        (void)osThreadFlagsSet(host_thread, HOST_RX_FLAG);
+    if (HostCommHandle != NULL) {
+        (void)osThreadFlagsSet(HostCommHandle, HOST_WAKE_FLAG);
     }
+}
+
+static void SendHostFrames(HostLink_t *link, HostFeedbackTx_t *tx,
+                           const RobotControlStatus_t *control)
+{
+    if (tx->pending && HAL_GetTick() - tx->snapshot.publish_time_ms >= MOTOR_FEEDBACK_PERIOD_MS) {
+        tx->pending = false;
+        link->stats.feedback_skipped++;
+    }
+    if (!tx->pending && MotorFeedback_GetLatest(&tx->snapshot) &&
+        (!tx->have_sequence || tx->snapshot.sequence != tx->last_sequence)) {
+        if (tx->have_sequence) {
+            link->stats.feedback_skipped += tx->snapshot.sequence - tx->last_sequence - 1U;
+        }
+        tx->last_sequence = tx->snapshot.sequence;
+        tx->have_sequence = true;
+        tx->pending = true;
+    }
+
+    /* Read the clock after peeking, since the sampling task can preempt us. */
+    uint32_t now = HAL_GetTick();
+    if (tx->pending) {
+        if (now - tx->snapshot.publish_time_ms < MOTOR_FEEDBACK_PERIOD_MS) {
+            uart_status_t result = HostLink_SendFeedback(link, &tx->snapshot, control, now);
+            if (result == UART_BUSY) {
+                return;
+            }
+            if (result == UART_OK) {
+                tx->pending = false;
+                return;
+            }
+        }
+        tx->pending = false;
+        link->stats.feedback_skipped++;
+    }
+    HostLink_SendHeartbeatReply(link, now);
 }
 
 static void PublishHostState(void)
@@ -50,17 +93,16 @@ void HostComm_Task(void *argument)
     configASSERT(RLCommandQueueHandle != NULL);
     configASSERT(osMessageQueueGetCapacity(RLCommandQueueHandle) == 1U);
     configASSERT(osMessageQueueGetMsgSize(RLCommandQueueHandle) == sizeof(RLCommand_t));
-    host_thread = osThreadGetId();
     uart_port_t *port = NULL;
     const uart_port_config_t config = {
         .huart = &huart10,
-        .notify_from_isr = NotifyFromISR
+        .notify_from_isr = HostComm_Notify
     };
     if (uart_port_open(&config, &port) != UART_OK) {
         host_comm_diagnostics.init_failures++;
     }
     HostLink_Init(&host_link, port);
-    uint32_t last_feedback_ms = HAL_GetTick();
+    HostFeedbackTx_t feedback_tx = {0};
     uint8_t received[128];
     for (;;) {
         uint32_t now = HAL_GetTick();
@@ -70,7 +112,8 @@ void HostComm_Task(void *argument)
         if (uart_port_poll(port, now)) {
             HostLink_ResetInput(&host_link);
         }
-        for (size_t budget = 0; budget < HOST_RX_BUDGET;) {
+        size_t budget = 0;
+        while (budget < HOST_RX_BUDGET) {
             size_t size = uart_port_read(port, received, sizeof(received));
             if (size == 0U) {
                 break;
@@ -80,22 +123,18 @@ void HostComm_Task(void *argument)
         }
         HostLink_Expire(&host_link, now);
         PublishHostState();
-        HostLink_SendHeartbeatReply(&host_link, now);
-        if (now - last_feedback_ms >= HOST_FEEDBACK_PERIOD_MS) {
-            last_feedback_ms = now;
-            MotorFeedback_t feedback;
-            bool have_feedback = MotorFeedback_GetLatest(&feedback);
-            HostLink_SendFeedback(&host_link, have_feedback ? &feedback : NULL,
-                                  have_control ? &control : NULL, now);
-        }
+        SendHostFrames(&host_link, &feedback_tx, have_control ? &control : NULL);
         HostLinkStats_t stats;
         HostLink_GetStats(&host_link, &stats);
         host_comm_diagnostics.link = stats;
         uart_port_stats_t uart_stats;
         uart_port_get_stats(port, &uart_stats);
         host_comm_diagnostics.uart = uart_stats;
-        host_comm_diagnostics.stack_free_bytes = osThreadGetStackSpace(host_thread);
-        (void)osThreadFlagsWait(HOST_RX_FLAG, osFlagsWaitAny, pdMS_TO_TICKS(5));
-        osDelay(1);
+        host_comm_diagnostics.stack_free_bytes = osThreadGetStackSpace(HostCommHandle);
+        if (budget >= HOST_RX_BUDGET) {
+            osDelay(1);
+        } else {
+            (void)osThreadFlagsWait(HOST_WAKE_FLAG, osFlagsWaitAny, pdMS_TO_TICKS(5));
+        }
     }
 }

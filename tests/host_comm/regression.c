@@ -24,6 +24,7 @@ static bool feedback_available, control_available;
 static uint32_t interrupt_starts, interrupt_sends, legacy_hooks;
 static uint16_t interrupt_capacity;
 TestRemote_t remoter;
+osThreadId_t HostCommHandle = (void *)1;
 osMessageQueueId_t RLCommandQueueHandle = (void *)2;
 static RLCommand_t queue_command;
 static bool queue_ready;
@@ -76,6 +77,7 @@ void osDelay(uint32_t ticks) {(void)ticks;}
 #include "uart_api.c"
 #include "host_link.c"
 #include "ScrewControl.c"
+#include "ClawControl.c"
 #include "RLControl.c"
 #include "HostComm.c"
 
@@ -90,6 +92,8 @@ static void Capture(const HostFrame_t *frame,void *context)
 }
 uint8_t golden_frame[69];
 uint8_t golden_feedback[161];
+uint8_t golden_claw_feedback[162];
+uint8_t golden_compact_feedback[156], golden_compact_full_feedback[162];
 
 static void TestProtocol(void)
 {
@@ -230,6 +234,8 @@ static void Target(HostLink_t *link,uint16_t sequence,uint32_t generated,uint32_
     HostProtocol_WriteU32(payload+8,epoch);HostProtocol_WriteU32(payload+12,generated);
     HostProtocol_WriteU32(payload+16,reference);
     for(unsigned int i=0;i<9;i++) HostProtocol_WriteFloat(payload+20+4*i,(float)i/10.0f);
+    HostProtocol_WriteFloat(payload+20+4*2,0.0f);
+    HostProtocol_WriteFloat(payload+20+4*7,0.0f);
     HostFrame_t frame={.command=HOST_CMD_TARGET,.sequence=sequence,.length=56,.payload=payload};
     Deliver(link,&frame);
 }
@@ -242,7 +248,7 @@ static void TestBusiness(void)
     HostLink_SendHeartbeatReply(&link,now);
     CHECK(hardware_tx_size==17 && hardware_tx[2]==0x83 && HostProtocol_ReadU16(hardware_tx+3)==123);
     CHECK(HostProtocol_ReadU32(hardware_tx+7)==now);
-    uint8_t bytes[148];BuildFeedbackPayload(&link,NULL,NULL,bytes,now);
+    uint8_t bytes[HOST_FEEDBACK_PAYLOAD_SIZE];BuildFeedbackPayload(&link,NULL,NULL,bytes,now);
     CHECK(bytes[0]==2 && bytes[2]==255 && bytes[3]==255 && isnan(HostProtocol_ReadFloat(bytes+40)) && bytes[51]==0);
     Sample(&link,7,77);
     Target(&link,65535,1234567890,77,7);
@@ -254,11 +260,11 @@ static void TestBusiness(void)
     Target(&link,65535,1234567890,77,7);
     RLCommand_t command;
     CHECK(HostLink_TakeCommand(&link,&command) && command.reference_time_ms==1000 && command.generated_time_ms==1234567890);
-    CHECK(command.motor[0].position==0 && command.motor[2].torque_ff>0.19f && command.session_generation==1);
+    CHECK(command.motor[0].position==0 && command.motor[2].torque_ff==0 && command.session_generation==1);
     CHECK(!HostLink_TakeCommand(&link,&command));
     CHECK(HostLink_TakeObservedTarget(&link,&command) && !HostLink_TakeObservedTarget(&link,&command));
     BuildFeedbackPayload(&link,&mock_feedback,&mock_control,bytes,now);
-    CHECK(bytes[1]==31 && bytes[2]==1 && HostProtocol_ReadU32(bytes+16)==0x12345678);
+    CHECK(bytes[1]==0x3FU && bytes[2]==1 && HostProtocol_ReadU32(bytes+16)==0x12345678);
     CHECK(HostProtocol_ReadU16(bytes+24)==65535 && HostProtocol_ReadFloat(bytes+136)>0.79f && bytes[147]==1);
     CHECK(HostProtocol_Encode(2,77,bytes,148,golden_feedback,sizeof(golden_feedback))==161);
     Target(&link,65535,1234567890,77,7);
@@ -301,6 +307,7 @@ static RLCommand_t ValidRL(uint16_t sequence)
         target.motor[i].position=(float)i/10.0f;
         target.motor[i].torque_ff=0.8f;
     }
+    target.motor[2].torque_ff=target.motor[7].torque_ff=0.0f;
     return target;
 }
 
@@ -324,13 +331,24 @@ static void TestRL(void)
     RLControlReport_t out;RLControl_GetReport(&out);
     CHECK(out.have_applied && out.applied_sequence==65534 && out.reason==RL_REASON_NONE);
     CHECK(commands[0].mode==MOTOR_COMMAND_POSITION_SPEED && commands[6].target.position>0.59f);
-    CHECK(commands[2].target.torque_ff==0.8f && commands[3].target.torque_ff==0.8f && commands[8].target.kp==0);
+    CHECK(commands[2].target.torque_ff==0 && commands[3].target.torque_ff==0.8f && commands[8].target.kp==0);
     target=ValidRL(65535);target.motor[2].torque_ff=13;Apply(target,commands);
     RLControl_GetReport(&out);CHECK(out.reason==RL_REASON_LIMIT && out.rejected_motor==2 && out.applied_sequence==65534);
     CHECK(commands[0].target.position==0.2f && commands[2].target.torque_ff==0 && commands[8].target.torque_ff==0);
     now+=20;FreshAll();mock_feedback.motor[0].position=0.9f;RLControl_Update(&mock_feedback,commands);
     CHECK(commands[0].target.position==0.2f); /* Capture once, not chasing changing feedback. */
-    target=ValidRL(0);target.motor[1].position=3;Apply(target,commands);
+    const float wrist_limit=3.14159265358979323846f;
+    target=ValidRL(0);target.motor[1].position=-wrist_limit;target.motor[6].position=wrist_limit;
+    Apply(target,commands);
+    CHECK(RLControl_GetStatus(NULL)==TARGET_STATUS_ACTIVE);
+    CHECK(commands[1].target.position==-wrist_limit && commands[6].target.position==wrist_limit);
+    target.motor[1].position=wrist_limit;target.motor[6].position=-wrist_limit;Apply(target,commands);
+    CHECK(RLControl_GetStatus(NULL)==TARGET_STATUS_ACTIVE);
+    target.motor[6].position=nextafterf(-wrist_limit,-INFINITY);Apply(target,commands);
+    RLControl_GetReport(&out);CHECK(out.reason==RL_REASON_LIMIT && out.rejected_motor==6);
+    target.motor[6].position=0.6f;target.motor[1].position=nextafterf(wrist_limit,INFINITY);Apply(target,commands);
+    RLControl_GetReport(&out);CHECK(out.reason==RL_REASON_LIMIT && out.rejected_motor==1);
+    target=ValidRL(0);target.motor[4].position=2.2f;Apply(target,commands);
     CHECK(RLControl_GetStatus(NULL)==TARGET_STATUS_LIMIT);
     target=ValidRL(1);target.motor[4].position=NAN;Apply(target,commands);
     RLControl_GetReport(&out);CHECK(out.reason==RL_REASON_INVALID);
@@ -368,7 +386,7 @@ static void TestRL(void)
     RLControl_Update(&mock_feedback,commands);RLControl_GetReport(&out);
     CHECK(!queue_ready && out.have_applied && out.applied_sequence==40 && commands[6].enabled);
     mock_control.rl=out;mock_control.publish_time_ms=now;
-    uint8_t payload[148];BuildFeedbackPayload(&host_link,&mock_feedback,&mock_control,payload,now);
+    uint8_t payload[HOST_FEEDBACK_PAYLOAD_SIZE];BuildFeedbackPayload(&host_link,&mock_feedback,&mock_control,payload,now);
     CHECK((payload[28]&2)!=0 && HostProtocol_ReadU16(payload+26)==40);
     CHECK(left_state.stop_latched && left_state.status==SCREW_STATUS_STALL_LOCK);
     HAL_UART_TxCpltCallback(&huart10);
@@ -440,4 +458,206 @@ static void TestPortManagement(void)
     CHECK(uart_msg_cheak(NULL)==UART_ERROR);
 }
 
-void TestMain(void) {TestProtocol();TestTransport();TestBusiness();TestRL();TestPortManagement();}
+static void TestRLClaws(void)
+{
+    now=8000;RLControl_Reset();RLControl_SetHostSession(10);FreshAll();
+    MotorCommand_t commands[9]={0};
+    RLCommand_t target=ValidRL(1);
+    target.motor[2].torque_ff=0.8f;
+    Apply(target,commands);
+    CHECK(RLControl_GetStatus(NULL)==TARGET_STATUS_LIMIT && commands[2].target.torque_ff==0);
+    target.motor[2].torque_ff=1.0f;target.motor[7].torque_ff=-1.0f;
+    Apply(target,commands);
+    CHECK(commands[2].target.torque_ff==8.0f && commands[7].target.torque_ff==-8.0f);
+    CHECK(RLControl_GetClawClampedMask()==0);
+    CHECK(RLControl_GetClawStates()==(CLAW_FEEDBACK_CLOSING|(CLAW_FEEDBACK_OPENING<<3)));
+    for(unsigned int i=0;i<=15;i++) {
+        now+=20;FreshAll();target.receive_time_ms=target.reference_time_ms=now;
+        mock_feedback.motor[2].position=0.22f;mock_feedback.motor[7].position=0.18f;
+        Apply(target,commands);
+        if(i==0) {
+            CHECK(commands[2].target.torque_ff==6.0f && commands[7].target.torque_ff==-6.0f);
+        }
+    }
+    CHECK(commands[2].target.torque_ff==0 && commands[7].target.torque_ff==0);
+    CHECK(RLControl_GetClawClampedMask()==1);
+    CHECK(RLControl_GetClawStates()==(CLAW_FEEDBACK_CLOSED|(CLAW_FEEDBACK_OPEN<<3)));
+    Apply(target,commands);
+    CHECK(commands[2].target.torque_ff==0 && RLControl_GetClawClampedMask()==1);
+
+    target.motor[2].torque_ff=target.motor[7].torque_ff=0;
+    Apply(target,commands);
+    CHECK(RLControl_GetClawClampedMask()==1);
+    target.motor[7].torque_ff=-1.0f;Apply(target,commands);
+    CHECK(commands[7].target.torque_ff==0); /* Repeated OPEN at a confirmed endpoint. */
+    target.motor[2].torque_ff=-1.0f;Apply(target,commands);
+    CHECK(commands[2].target.torque_ff==-8.0f && RLControl_GetClawClampedMask()==0);
+    now+=20;FreshAll();target.receive_time_ms=target.reference_time_ms=now;
+    mock_feedback.motor[2].torque=-10.0f;
+    Apply(target,commands);
+    RLControlReport_t out;RLControl_GetReport(&out);
+    CHECK(commands[2].target.torque_ff==0 && out.reason==RL_REASON_TOOL_LOCK && out.rejected_motor==2);
+    CHECK((RLControl_GetClawStates() & 7U)==CLAW_FEEDBACK_FAULT);
+    target.motor[2].torque_ff=0;Apply(target,commands);
+    target.motor[2].torque_ff=-1;FreshAll();Apply(target,commands);
+    CHECK(commands[2].target.torque_ff==-8.0f);
+    now+=201;FreshAll();RLControl_Update(&mock_feedback,commands);
+    CHECK(commands[2].target.torque_ff==0 && RLControl_GetClawClampedMask()==0);
+    target.receive_time_ms=target.reference_time_ms=now;
+    Apply(target,commands);
+    CHECK(commands[2].target.torque_ff==0);
+}
+
+static void TestClawFeedback(void)
+{
+    HostLink_t link;
+    HostLink_Init(&link, test_port);
+    link.session_valid = true;
+    RobotControlStatus_t control = {
+        .mode = ROBOT_MODE_RL, .remote_online = 1, .publish_time_ms = 1000,
+        .claw_clamped_mask = 1, .claw_states = CLAW_FEEDBACK_CLOSED | (CLAW_FEEDBACK_OPEN << 3)
+    };
+    uint8_t payload[HOST_FEEDBACK_PAYLOAD_SIZE];
+    BuildFeedbackPayload(&link, NULL, &control, payload, 1000);
+    CHECK(payload[39] == 0x21U);
+    CHECK(payload[148] == (CLAW_FEEDBACK_CLOSED | (CLAW_FEEDBACK_OPEN << 3)));
+    CHECK(HostProtocol_Encode(2, 78, payload, sizeof(payload),
+                              golden_claw_feedback, sizeof(golden_claw_feedback)) == 162);
+    BuildFeedbackPayload(&link, NULL, &control, payload, 1101);
+    CHECK(payload[39] == 0U);
+    control.claw_clamped_mask = 2;
+    BuildFeedbackPayload(&link, NULL, &control, payload, 1000);
+    CHECK(payload[39] == 0x22U);
+    control.remote_online = 0;
+    BuildFeedbackPayload(&link, NULL, &control, payload, 1000);
+    CHECK(payload[39] == 0U);
+    control.remote_online = 1;
+    link.session_valid = false;
+    BuildFeedbackPayload(&link, NULL, &control, payload, 1000);
+    CHECK(payload[39] == 0U);
+    link.session_valid = true;
+    control.mode = ROBOT_MODE_TEACH;
+    BuildFeedbackPayload(&link, NULL, &control, payload, 1000);
+    CHECK(payload[39] == 0U);
+}
+
+static void TestCompactFeedback(void)
+{
+    HostLink_t link;
+    HostLink_Init(&link, test_port);
+    now = 10000;
+    FreshAll();
+    mock_feedback.sequence = 48;
+    mock_feedback.publish_time_ms = now;
+    RobotControlStatus_t control = {
+        .mode = ROBOT_MODE_RL, .remote_online = 1, .publish_time_ms = now,
+        .control_epoch = 7, .target_status = TARGET_STATUS_LIMIT,
+        .claw_clamped_mask = 1, .claw_states = CLAW_FEEDBACK_CLOSED | (CLAW_FEEDBACK_OPEN << 3),
+        .rl = {.session_id = 123, .have_received = 1, .have_applied = 1, .applied_sequence = 12,
+               .generated_time_ms = 12345, .receive_time_ms = 9950, .rejected_motor = 2,
+               .reason = RL_REASON_LIMIT},
+    };
+    Session(&link, 123);
+    link.target_seen = true;
+    link.stats.last_target_sequence = 13;
+    link.stats.last_rejection = RL_REASON_REFERENCE;
+    link.stats.feedback_sent = 1;
+    HAL_UART_TxCpltCallback(&huart10);
+    HostLink_SendFeedback(&link, &mock_feedback, &control, now);
+    CHECK(hardware_tx_size == 162 && !link.compact_feedback);
+    memcpy(golden_compact_full_feedback, hardware_tx, sizeof(golden_compact_full_feedback));
+
+    uint32_t generation = link.session_generation;
+    uint8_t request[8] = {2, 1};
+    HostProtocol_WriteU32(request + 4, 123);
+    HostFrame_t hello = {.command=HOST_CMD_SESSION,.sequence=14,.length=8,.payload=request};
+    Deliver(&link, &hello);
+    CHECK(link.compact_feedback && link.session_generation == generation);
+    HAL_UART_TxCpltCallback(&huart10);
+    HostLink_SendFeedback(&link, &mock_feedback, &control, now);
+    CHECK(hardware_tx_size == 156);
+    CHECK((hardware_tx[8] & 0xE0U) == 0xA0U);
+    CHECK(memcmp(hardware_tx + 41, golden_compact_full_feedback + 47, 108) == 0);
+    memcpy(golden_compact_feedback, hardware_tx, sizeof(golden_compact_feedback));
+    link.stats.feedback_sent = 50;
+    HAL_UART_TxCpltCallback(&huart10);
+    HostLink_SendFeedback(&link, &mock_feedback, &control, now);
+    CHECK(hardware_tx_size == 162);
+    control.mode = ROBOT_MODE_TEACH;
+    HAL_UART_TxCpltCallback(&huart10);
+    HostLink_SendFeedback(&link, &mock_feedback, &control, now);
+    CHECK(hardware_tx_size == 161);
+    Session(&link, 456);
+    CHECK(!link.compact_feedback && link.session_generation != generation);
+    HAL_UART_TxCpltCallback(&huart10);
+}
+
+static void TestFeedbackScheduling(void)
+{
+    HostLink_t link;
+    HostLink_Init(&link, test_port);
+    HostFeedbackTx_t tx = {0};
+    now = 12000;
+    RobotControlStatus_t control = {.mode = ROBOT_MODE_IDLE, .publish_time_ms = now};
+    feedback_available = false;
+    link.heartbeat_pending = true;
+    SendHostFrames(&link, &tx, &control);
+    CHECK(hardware_tx[2] == 0x83U && !link.heartbeat_pending && link.stats.feedback_sent == 0);
+
+    feedback_available = true;
+    FreshAll();
+    mock_feedback.sequence = 10;
+    mock_feedback.publish_time_ms = now;
+    link.heartbeat_pending = true;
+    SendHostFrames(&link, &tx, &control);
+    now++;
+    SendHostFrames(&link, &tx, &control);
+    CHECK(tx.pending && link.stats.feedback_skipped == 0 && link.history_written == 0);
+
+    HAL_UART_TxCpltCallback(&huart10);
+    now++;
+    SendHostFrames(&link, &tx, &control);
+    CHECK(!tx.pending && link.heartbeat_pending && hardware_tx[2] == HOST_CMD_FEEDBACK);
+    CHECK(HostProtocol_ReadU32(hardware_tx + 15) == 10 && HostProtocol_ReadU32(hardware_tx + 19) == 2);
+    CHECK(link.stats.feedback_sent == 1 && link.history_written == 1 && link.history[0].sequence == 10);
+
+    HAL_UART_TxCpltCallback(&huart10);
+    now = 12016;
+    SendHostFrames(&link, &tx, &control);
+    CHECK(hardware_tx[2] == 0x83U && !link.heartbeat_pending && link.stats.feedback_sent == 1);
+
+    now = 12020;
+    mock_feedback.sequence = 11;
+    mock_feedback.publish_time_ms = now;
+    SendHostFrames(&link, &tx, &control);
+    CHECK(tx.pending && link.stats.feedback_skipped == 0);
+    now = 12040;
+    mock_feedback.sequence = 12;
+    mock_feedback.publish_time_ms = now;
+    SendHostFrames(&link, &tx, &control);
+    CHECK(tx.pending && tx.snapshot.sequence == 12 && link.stats.feedback_skipped == 1);
+    HAL_UART_TxCpltCallback(&huart10);
+    SendHostFrames(&link, &tx, &control);
+    CHECK(link.stats.feedback_sent == 2 && link.history[1].sequence == 12);
+    HAL_UART_TxCpltCallback(&huart10);
+
+    now = 12080;
+    mock_feedback.sequence = 14;
+    mock_feedback.publish_time_ms = now;
+    SendHostFrames(&link, &tx, &control);
+    HAL_UART_TxCpltCallback(&huart10);
+    SendHostFrames(&link, &tx, &control);
+    CHECK(link.stats.feedback_sent == 3 && link.stats.feedback_skipped == 2);
+    CHECK(link.history_written == 3 && link.history[2].sequence == 14);
+
+    now = 12100;
+    mock_feedback.sequence = 15;
+    mock_feedback.publish_time_ms = now;
+    next_transmit = HAL_ERROR;
+    SendHostFrames(&link, &tx, &control);
+    SendHostFrames(&link, &tx, &control);
+    CHECK(!tx.pending && link.stats.feedback_sent == 3 &&
+          link.stats.feedback_skipped == 3 && link.stats.tx_failures == 1);
+}
+
+void TestMain(void) {TestProtocol();TestTransport();TestBusiness();TestRL();TestPortManagement();TestRLClaws();TestClawFeedback();TestCompactFeedback();TestFeedbackScheduling();}

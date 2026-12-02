@@ -59,6 +59,8 @@ bool MotorControl_GetStatus(RobotControlStatus_t *status)
             .screw = {(ScrewControlStatus_t)((word >> 11) & 15U),
                       (ScrewControlStatus_t)((word >> 15) & 15U)},
             .teach_seen = (word >> 19) & 1U,
+            .claw_clamped_mask = (uint8_t)((word >> 20) & 3U),
+            .claw_states = (uint8_t)((word >> 22) & 63U),
             .control_epoch = detail[0],
             .rl = {.session_id = detail[1], .generated_time_ms = detail[2],
                    .receive_time_ms = detail[3], .received_sequence = (uint16_t)detail[4],
@@ -80,11 +82,15 @@ static void PublishControlStatus(void)
     teach_seen |= teach_online;
     uint8_t rejected = UINT8_MAX;
     TargetCheckStatus_t target = TARGET_STATUS_INACTIVE;
+    uint8_t claw_clamped_mask = 0;
+    uint8_t claw_states = 0;
     if (active_mode == ROBOT_MODE_TEACH) {
         target = TeachControl_GetStatus(&rejected);
     } else if (active_mode == ROBOT_MODE_RL) {
         /* RL 指令尚未接入。未来在这里发布 RL 输入校验结果，不能复用示教状态。 */
         target = TARGET_STATUS_WAIT;
+        claw_clamped_mask = RLControl_GetClawClampedMask();
+        claw_states = RLControl_GetClawStates();
     }
     ScrewControlStatus_t left = active_mode == ROBOT_MODE_RL ?
                                ScrewControl_GetRLStatus(0) : ScrewControl_GetStatus(0);
@@ -95,7 +101,8 @@ static void PublishControlStatus(void)
                     ((uint32_t)teach_online << 3) | ((uint32_t)target << 4) |
                     ((uint32_t)(rejected == UINT8_MAX ? 15U : rejected) << 7) |
                     ((uint32_t)left << 11) | ((uint32_t)right << 15) |
-                    ((uint32_t)teach_seen << 19);
+                    ((uint32_t)teach_seen << 19) | ((uint32_t)claw_clamped_mask << 20) |
+                    ((uint32_t)claw_states << 22);
     RLControlReport_t report;
     RLControl_GetReport(&report);
     uint32_t detail[6] = {RLControl_GetEpoch(), report.session_id,

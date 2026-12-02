@@ -8,11 +8,14 @@
 #include "main.h"
 #include "TeachControl.h"
 #include "ScrewControl.h"
+#include "ClawControl.h"
 #include <stdatomic.h>
 #include <stddef.h>
 #include <math.h>
 
 #define DEG_TO_RAD (3.1415926f / 180.0f)
+/* Use the float32 representation of pi, as used by the host wire format. */
+#define RL_WRIST_TARGET_MAX_RAD 3.14159265358979323846f
 
 /* Host communication writes one atomic generation; all other state has one control-task owner. */
 static atomic_uint host_session_generation;
@@ -25,6 +28,10 @@ static bool have_target, holding;
 static uint16_t hold_mask;
 static float hold_positions[TOTAL_MOTOR_COUNT];
 static TargetCheckStatus_t target_status = TARGET_STATUS_WAIT;
+static ClawControlState_t rl_claws[2];
+static const uint8_t rl_claw_indexes[2] = {
+    LEFT_CLAW_MOTOR_INDEX, LEFT_ARM_MOTOR_COUNT + RIGHT_CLAW_MOTOR_INDEX
+};
 extern osMessageQueueId_t RLCommandQueueHandle;
 
 void RLControl_SetHostSession(uint32_t generation)
@@ -42,9 +49,31 @@ TargetCheckStatus_t RLControl_GetStatus(uint8_t *rejected_motor)
     return target_status;
 }
 
+uint8_t RLControl_GetClawClampedMask(void)
+{
+    return (uint8_t)rl_claws[0].clamped | ((uint8_t)rl_claws[1].clamped << 1);
+}
+
+uint8_t RLControl_GetClawStates(void)
+{
+    return (uint8_t)ClawControl_GetFeedbackState(&rl_claws[0]) |
+           ((uint8_t)ClawControl_GetFeedbackState(&rl_claws[1]) << 3);
+}
+
+static void InterruptRLClaws(void)
+{
+    for (unsigned int side = 0; side < 2U; side++) {
+        ClawControlState_t *claw = &rl_claws[side];
+        if (claw->phase != CLAW_IDLE || claw->clamped || claw->opened) {
+            ClawControl_Stop(claw, TARGET_STATUS_EXPIRED);
+        }
+    }
+}
+
 void RLControl_Reset(void)
 {
     ScrewControl_ResetRLMonitoring();
+    rl_claws[0] = rl_claws[1] = (ClawControlState_t){0};
     if (++control_epoch == 0U) { ++control_epoch; }
     mode_entry_ms = HAL_GetTick();
     have_target = holding = false;
@@ -78,13 +107,21 @@ static RLRejectReason_t CheckTarget(const RLCommand_t *target, uint32_t now)
         const MotorTarget_t *value = &target->motor[i];
         float scalar = IsJoint(i) ? value->position : value->torque_ff;
         if (!isfinite(scalar)) { report.rejected_motor = (uint8_t)i; return RL_REASON_INVALID; }
+        if (i == rl_claw_indexes[0] || i == rl_claw_indexes[1]) {
+            if (scalar != CLAW_REQUEST_STOP && scalar != CLAW_REQUEST_OPEN &&
+                scalar != CLAW_REQUEST_CLOSE) {
+                report.rejected_motor = (uint8_t)i;
+                return RL_REASON_LIMIT;
+            }
+            continue;
+        }
         float minimum, maximum;
         if (IsJoint(i)) {
             bool special = i == 1U || i == 6U;
-            minimum = (special ? SPECIAL_JOINT_TARGET_MIN_DEG : NORMAL_JOINT_TARGET_MIN_DEG) * DEG_TO_RAD;
-            maximum = (special ? SPECIAL_JOINT_TARGET_MAX_DEG : NORMAL_JOINT_TARGET_MAX_DEG) * DEG_TO_RAD;
+            minimum = special ? -RL_WRIST_TARGET_MAX_RAD : NORMAL_JOINT_TARGET_MIN_DEG * DEG_TO_RAD;
+            maximum = special ? RL_WRIST_TARGET_MAX_RAD : NORMAL_JOINT_TARGET_MAX_DEG * DEG_TO_RAD;
         } else {
-            maximum = (i == 3U || i == 8U) ? SCREW_WORK_TORQUE_NM : CLAW_TORQUE_MAX_NM;
+            maximum = SCREW_WORK_TORQUE_NM;
             minimum = -maximum;
         }
         if (scalar < minimum || scalar > maximum) { report.rejected_motor = (uint8_t)i; return RL_REASON_LIMIT; }
@@ -115,7 +152,7 @@ static void HoldAndClearTools(const MotorFeedback_t *feedback,
             commands[i].target.velocity = DEMO_FOLLOW_VELOCITY;
         }
     }
-    /* Zero requests also unlock the shared tool monitor for a later fresh action. */
+    InterruptRLClaws();
     ScrewControl_ProtectRL(feedback, commands);
 }
 
@@ -126,6 +163,7 @@ void RLControl_Update(const MotorFeedback_t *feedback,
     RLCommand_t incoming;
     uint32_t session = atomic_load(&host_session_generation);
     if (session != report_session_generation) {
+        InterruptRLClaws();
         report.have_received = report.have_applied = 0;
         report.session_id = 0;
         report_session_generation = session;
@@ -170,9 +208,21 @@ void RLControl_Update(const MotorFeedback_t *feedback,
         } else { commands[i].target.torque_ff = current_target.motor[i].torque_ff; }
     }
     ScrewControl_ProtectRL(feedback, commands);
+    for (unsigned int side = 0; side < 2U; side++) {
+        uint8_t index = rl_claw_indexes[side];
+        int direction = (int)current_target.motor[index].torque_ff;
+        ClawControlState_t *claw = &rl_claws[side];
+        commands[index].target.torque_ff =
+            ClawControl_Update(claw, &feedback->motor[index], direction, now);
+        if (claw->phase == CLAW_STOPPED && claw->stop_status != TARGET_STATUS_ACTIVE &&
+            report.rejected_motor == UINT8_MAX) {
+            report.rejected_motor = index;
+        }
+    }
     report.applied_sequence = (uint16_t)current_target.sequence;
     report.have_applied = 1;
-    bool tool_locked = ScrewControl_GetRLStatus(0) == SCREW_STATUS_STALL_LOCK ||
+    bool tool_locked = report.rejected_motor != UINT8_MAX ||
+                       ScrewControl_GetRLStatus(0) == SCREW_STATUS_STALL_LOCK ||
                        ScrewControl_GetRLStatus(0) == SCREW_STATUS_TORQUE_LOCK ||
                        ScrewControl_GetRLStatus(1) == SCREW_STATUS_STALL_LOCK ||
                        ScrewControl_GetRLStatus(1) == SCREW_STATUS_TORQUE_LOCK;

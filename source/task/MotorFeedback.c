@@ -1,4 +1,5 @@
 #include "MotorFeedback.h"
+#include "HostComm.h"
 #include "MotorControl.h"
 #include "FreeRTOS.h"
 #include "queue.h"
@@ -67,6 +68,7 @@ void MotorFeedback_Task(void *argument)
         feedback.sequence++;
         feedback.publish_time_ms = HAL_GetTick();
         xQueueOverwrite((QueueHandle_t)MotorFeedbackQueueHandle, &feedback);
+        HostComm_Notify();
         vTaskDelayUntil(&last_wake_time, pdMS_TO_TICKS(MOTOR_FEEDBACK_PERIOD_MS));
     }
 }

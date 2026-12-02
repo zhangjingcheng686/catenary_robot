@@ -80,6 +80,31 @@ assert feedback['mode'] == 'RL' and feedback['rc'] is True
 assert feedback['rl_execution_connected'] is True and feedback['observed_target_sequence'] == 65535
 assert len(feedback['motors']) == 9 and abs(feedback['motors'][-1]['position_rad'] - 0.8) < 1e-6
 assert all(motor['valid'] for motor in feedback['motors'])
+rdk_codec = runpy.run_path(str(root / 'tools/rdk_h7/h7_protocol.py'))
+rdk_feedback = rdk_codec['decode_feedback'](parsed_feedback[0][2])
+assert rdk_feedback['claw_clamped'] == {'left': 0, 'right': 0}
+claw_frame = bytes(machine.mem_read(symbols['golden_claw_feedback'], 162))
+[(cmd, seq, claw_payload)] = rdk_codec['Parser']().feed(claw_frame, 4.0)
+assert (cmd, seq) == (2, 78)
+claw_feedback = rdk_codec['decode_feedback'](claw_payload)
+assert claw_feedback['mode'] == 'RL'
+assert claw_feedback['claw_clamped'] == {'left': 1, 'right': 0}
+assert claw_feedback['jaw_state'] == {'left': 'CLOSED', 'right': 'OPEN'}
+compact_frame = bytes(machine.mem_read(symbols['golden_compact_feedback'], 156))
+full_frame = bytes(machine.mem_read(symbols['golden_compact_full_feedback'], 162))
+[(cmd, _, compact_payload)] = codec['Parser']().feed(compact_frame, 4.0)
+assert cmd == 2 and len(compact_payload) == 143
+small = rdk_codec['decode_feedback'](compact_payload)
+full = rdk_codec['decode_feedback'](full_frame[7:-6])
+assert small == codec['decode_feedback'](compact_payload)
+assert small['mode'] == 'RL' and small['rc'] is True and small['compact_feedback']
+assert small['adopted_target_sequence'] == 12 and small['observed_target_sequence'] == 13
+assert small['target_generated_ms'] == 12345
+assert full['command_age_ms'] == 50 and full['target_status'] is not None and full['link_rejection'] is not None
+for name in ('target_status', 'command_age_ms', 'link_rejection'):
+    assert small[name] is None
+    full[name] = None
+assert small == dict(full, compact_feedback=True)
 tracker = codec['FeedbackSequenceTracker']()
 for seq, uptime in [(65534, 1000), (65535, 1020), (0, 1040), (2, 1080), (2, 1080), (1, 1100), (0, 5)]:
     tracker.observe(seq, uptime)

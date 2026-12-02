@@ -1,11 +1,17 @@
 #include "host_link.h"
 #include <math.h>
+#include <string.h>
+
+#define HOST_SESSION_REQUEST_COMPACT 0x01U
+#define HOST_FEEDBACK_SUPPORTS_COMPACT 0x20U
+#define HOST_FEEDBACK_DIAGNOSTIC_INTERVAL 50U
 
 static void AdvanceSession(HostLink_t *link)
 {
     if (++link->session_generation == 0U) { ++link->session_generation; }
     link->command_updated = false;
     link->have_sequence = false;
+    link->compact_feedback = false;
 }
 
 void HostLink_Init(HostLink_t *link, uart_port_t *uart)
@@ -46,13 +52,15 @@ static void HandleFrame(const HostFrame_t *frame, void *context)
         link->stats.heartbeat_requests++;
         if (link->session_valid) { link->last_session_ms = now; }
     } else if (frame->command == HOST_CMD_SESSION && frame->length == 8U &&
-               frame->payload[0] == HOST_SCHEMA_VERSION && frame->payload[1] == 0U &&
+               frame->payload[0] == HOST_SCHEMA_VERSION &&
+               (frame->payload[1] == 0U || frame->payload[1] == HOST_SESSION_REQUEST_COMPACT) &&
                HostProtocol_ReadU16(frame->payload + 2) == 0U &&
                HostProtocol_ReadU32(frame->payload + 4) != 0U) {
         uint32_t id = HostProtocol_ReadU32(frame->payload + 4);
         if (!link->session_valid || id != link->session_id) { AdvanceSession(link); }
         link->session_id = id;
         link->session_valid = true;
+        link->compact_feedback = frame->payload[1] == HOST_SESSION_REQUEST_COMPACT;
         link->last_session_ms = now;
         link->session_reply_sequence = (uint16_t)frame->sequence;
         link->session_reply_pending = true;
@@ -132,6 +140,7 @@ static uint16_t BuildFeedbackPayload(const HostLink_t *link, const MotorFeedback
                           control->rl.session_id == link->session_id;
     payload[0] = HOST_SCHEMA_VERSION;
     payload[1] = (have_feedback ? 1U : 0U) | (have_control ? 2U : 0U) | 4U |
+                 HOST_FEEDBACK_SUPPORTS_COMPACT |
                  (link->target_seen ? 8U : 0U) | (link->session_valid ? 16U : 0U);
     payload[2] = have_control ? (uint8_t)control->mode : UINT8_MAX;
     payload[3] = have_control ? control->remote_online : UINT8_MAX;
@@ -152,7 +161,9 @@ static uint16_t BuildFeedbackPayload(const HostLink_t *link, const MotorFeedback
                            now - control->rl.receive_time_ms : UINT32_MAX;
     HostProtocol_WriteU16(payload + 36, command_age > UINT16_MAX ? UINT16_MAX : (uint16_t)command_age);
     payload[38] = link->stats.last_rejection;
-    payload[39] = 0;
+    payload[39] = have_control && control->mode == ROBOT_MODE_RL &&
+                  control->remote_online && link->session_valid ?
+                  0x20U | (control->claw_clamped_mask & 3U) : 0U;
     uint16_t mask = 0;
     for (unsigned int i = 0; i < ROBOT_MOTOR_COUNT; i++) {
         const MotorFeedbackItem_t *motor = &feedback->motor[i];
@@ -169,7 +180,20 @@ static uint16_t BuildFeedbackPayload(const HostLink_t *link, const MotorFeedback
             mask |= (uint16_t)(1U << i);
         }
     }
+    payload[HOST_FEEDBACK_BASE_PAYLOAD_SIZE] = (payload[39] & 0x20U) ? control->claw_states : 0U;
     return mask;
+}
+
+static void PackCompactFeedback(uint8_t payload[HOST_FEEDBACK_PAYLOAD_SIZE])
+{
+    payload[1] = (payload[1] & 0x1FU) | ((payload[2] & 3U) << 5) |
+                 (payload[3] == 1U ? 0x80U : 0U);
+    /* Preserve timing, session and adoption fields. Skip the standalone mode,
+     * remote state, target status, command age and link rejection. */
+    memmove(payload + 2, payload + 4, 27U);
+    memmove(payload + 29, payload + 32, 4U);
+    /* Preserve claw flags, the 108 motor bytes and the last claw-state byte. */
+    memmove(payload + 33, payload + 39, 110U);
 }
 
 void HostLink_SendHeartbeatReply(HostLink_t *link, uint32_t now)
@@ -198,13 +222,19 @@ void HostLink_SendHeartbeatReply(HostLink_t *link, uint32_t now)
     } else if (result != UART_BUSY) { link->stats.tx_failures++; }
 }
 
-void HostLink_SendFeedback(HostLink_t *link, const MotorFeedback_t *feedback,
-                           const RobotControlStatus_t *control, uint32_t now)
+uart_status_t HostLink_SendFeedback(HostLink_t *link, const MotorFeedback_t *feedback,
+                                    const RobotControlStatus_t *control, uint32_t now)
 {
     uint8_t payload[HOST_FEEDBACK_PAYLOAD_SIZE], frame[HOST_FEEDBACK_PAYLOAD_SIZE + HOST_PROTOCOL_OVERHEAD];
     uint16_t mask = BuildFeedbackPayload(link, feedback, control, payload, now);
+    size_t payload_size = (payload[39] & 0x20U) ? sizeof(payload) : HOST_FEEDBACK_BASE_PAYLOAD_SIZE;
+    if (payload_size == HOST_FEEDBACK_PAYLOAD_SIZE && link->compact_feedback &&
+        link->stats.feedback_sent % HOST_FEEDBACK_DIAGNOSTIC_INTERVAL != 0U) {
+        PackCompactFeedback(payload);
+        payload_size = HOST_FEEDBACK_COMPACT_SIZE;
+    }
     size_t size = HostProtocol_Encode(HOST_CMD_FEEDBACK, link->feedback_sequence,
-                                     payload, sizeof(payload), frame, sizeof(frame));
+                                     payload, payload_size, frame, sizeof(frame));
     uart_status_t result = uart_port_send(link->uart, frame, size, now);
     if (result == UART_OK) {
         link->feedback_sequence++; link->stats.feedback_sent++;
@@ -215,8 +245,8 @@ void HostLink_SendFeedback(HostLink_t *link, const MotorFeedback_t *feedback,
             };
             link->history_written++;
         }
-    } else if (result == UART_BUSY) { link->stats.feedback_skipped++; }
-    else { link->stats.tx_failures++; }
+    } else if (result != UART_BUSY) { link->stats.tx_failures++; }
+    return result;
 }
 
 void HostLink_Expire(HostLink_t *link, uint32_t now_ms)

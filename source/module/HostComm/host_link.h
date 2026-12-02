@@ -5,7 +5,9 @@
 #include "uart_api.h"
 #define HOST_SCHEMA_VERSION 2U
 #define HOST_TARGET_PAYLOAD_SIZE 56U
-#define HOST_FEEDBACK_PAYLOAD_SIZE 148U
+#define HOST_FEEDBACK_BASE_PAYLOAD_SIZE 148U
+#define HOST_FEEDBACK_PAYLOAD_SIZE 149U
+#define HOST_FEEDBACK_COMPACT_SIZE 143U
 #define HOST_SESSION_TIMEOUT_MS 500U
 #define HOST_REFERENCE_HISTORY 32U
 
@@ -35,7 +37,7 @@ typedef struct {
     uint32_t session_id, session_generation, last_session_ms, last_generated_ms;
     uint16_t heartbeat_sequence, session_reply_sequence, feedback_sequence, last_sequence;
     bool heartbeat_pending, session_reply_pending, target_seen, target_updated;
-    bool command_updated, session_valid, have_sequence, control_ready;
+    bool command_updated, session_valid, have_sequence, control_ready, compact_feedback;
 } HostLink_t;
 
 void HostLink_Init(HostLink_t *link, uart_port_t *uart);
@@ -46,7 +48,8 @@ void HostLink_Expire(HostLink_t *link, uint32_t now_ms);
 bool HostLink_TakeObservedTarget(HostLink_t *link, RLCommand_t *target);
 bool HostLink_TakeCommand(HostLink_t *link, RLCommand_t *target);
 void HostLink_SendHeartbeatReply(HostLink_t *link, uint32_t now_ms);
-void HostLink_SendFeedback(HostLink_t *link, const MotorFeedback_t *feedback,
-                           const RobotControlStatus_t *control, uint32_t now_ms);
+/* UART_BUSY leaves the wire sequence and reference history unchanged for retry. */
+uart_status_t HostLink_SendFeedback(HostLink_t *link, const MotorFeedback_t *feedback,
+                                    const RobotControlStatus_t *control, uint32_t now_ms);
 void HostLink_GetStats(const HostLink_t *link, HostLinkStats_t *stats);
 #endif
